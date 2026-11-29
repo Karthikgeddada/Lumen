@@ -115,7 +115,7 @@ export default function Library() {
     (k: string) => api<{ collections: Collection[] }>(k),
   );
   // Data Room tree — companies, subsidiaries, folders, unassigned counts.
-  const { data: treeData, isLoading: treeLoading, mutate: refetchTree } = useSWR(
+  const { data: treeData, isLoading: treeLoading, mutate: refetchTree, error: treeError } = useSWR(
     wid ? `/api/workspaces/${wid}/dataroom/tree` : null,
     (k: string) => api<TreeData>(k),
   );
@@ -136,6 +136,9 @@ export default function Library() {
   const visibleFolders = sel.kind === 'entity'
     ? (treeData?.folders ?? []).filter((f) => f.entityId === sel.entityId)
     : (treeData?.folders ?? []).filter((f) => !f.entityId);
+  // Workspace-level (unscoped) folders — always listed in the left panel,
+  // whatever company is selected, so a just-created folder is never invisible.
+  const workspaceFolders = (treeData?.folders ?? []).filter((f) => !f.entityId);
   const entityFolders = (entityId: string) => {
     const keyOf = (f: TreeFolder) => (f.kind === 'PERIOD' && f.periodKey ? 0 : 1);
     return (treeData?.folders ?? [])
@@ -191,6 +194,9 @@ export default function Library() {
       </div>
 
       <ErrorBanner message={error ? 'Could not load documents.' : null} />
+      <ErrorBanner
+        message={treeError ? 'Could not load the folder tree — new folders may not appear until it loads. Check that the backend is up to date, then refresh.' : null}
+      />
 
       {/* Data Room layout: company/folder tree on the left, documents on the right. */}
       <div style={{ display: 'flex', gap: 18, alignItems: 'flex-start' }}>
@@ -264,11 +270,11 @@ export default function Library() {
               </div>
             ))}
 
-            {/* Workspace-level folders (unscoped) — shown when no company is selected */}
-            {sel.kind !== 'entity' && visibleFolders.length > 0 ? (
+            {/* Workspace-level folders (unscoped) — always visible so new folders show up */}
+            {workspaceFolders.length > 0 ? (
               <>
                 <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', padding: '8px 8px 2px', textTransform: 'uppercase', letterSpacing: 0.4 }}>Folders</div>
-                {visibleFolders.map((f) => (
+                {workspaceFolders.map((f) => (
                   <button
                     key={f.id}
                     onClick={() => setSel(sel.kind === 'folder' && sel.collectionId === f.id ? { kind: 'all' } : { kind: 'folder', collectionId: f.id })}
