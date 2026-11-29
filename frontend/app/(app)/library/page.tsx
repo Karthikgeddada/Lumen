@@ -396,7 +396,7 @@ export default function Library() {
                   <td className="strong">
                     <Link href={`/documents/${doc.id}`} style={{ color: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                       <FileText size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 340, display: 'inline-block' }}>{doc.name}</span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 240, display: 'inline-block', verticalAlign: 'bottom' }}>{doc.name}</span>
                     </Link>
                     {doc.isDemo ? <span style={{ marginLeft: 7 }}><DemoTag /></span> : null}
                     {doc.source === 'EMAIL' ? (
@@ -443,7 +443,7 @@ export default function Library() {
                     {can('EDITOR') && !doc.isDemo ? (
                       <select
                         className="select"
-                        style={{ fontSize: 12, padding: '2px 6px', maxWidth: 170 }}
+                        style={{ fontSize: 12, padding: '2px 6px', width: 130 }}
                         value={doc.entity?.id ?? ''}
                         title="Tag to company"
                         onChange={async (e) => {
@@ -460,7 +460,7 @@ export default function Library() {
                     {can('EDITOR') && !doc.isDemo ? (
                       <select
                         className="select"
-                        style={{ fontSize: 12, padding: '2px 6px', maxWidth: 170 }}
+                        style={{ fontSize: 12, padding: '2px 6px', width: 130 }}
                         value={doc.collection?.id ?? ''}
                         title="Move to folder"
                         onChange={async (e) => {
