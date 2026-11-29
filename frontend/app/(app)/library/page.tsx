@@ -195,7 +195,7 @@ export default function Library() {
 
       <ErrorBanner message={error ? 'Could not load documents.' : null} />
       <ErrorBanner
-        message={treeError ? 'Could not load the folder tree — new folders may not appear until it loads. Check that the backend is up to date, then refresh.' : null}
+        message={treeError ? `Could not load the folder tree — new folders may not appear until it loads. (${treeError instanceof Error ? treeError.message : 'unknown error'})` : null}
       />
 
       {/* Data Room layout: company/folder tree on the left, documents on the right. */}
