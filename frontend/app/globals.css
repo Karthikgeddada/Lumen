@@ -1,31 +1,36 @@
 /* ═══════════════════════════════════════════════════════════════════
    LUMEN DOCUMENT INTELLIGENCE — Design System
-   Ported from the uploaded reference: warm whites, thin separators,
-   restrained color, 8/12/16/22 radii, whisper-quiet shadows.
+   Databricks-style: cool grays, white rail, blue active states,
+   orange brand accents, 6/8/12/16 radii, whisper-quiet shadows.
    ═══════════════════════════════════════════════════════════════ */
 
-:root {
-  /* Surfaces */
-  --bg: #fbfaf8;
-  --surface: #ffffff;
-  --sunken: #f5f4f1;
-  --sidebar: #f6f5f2;
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,100..1000&display=swap');
 
-  /* Text */
-  --text-primary: #1d1d1f;
-  --text-secondary: #48484d;
-  --text-muted: #6e6e73;
+/* Databricks design language: cool grays, white rail, navy text,
+   #1B66C9 product blue, #FF3621 brand orange (logo only). */
+:root {
+  /* Surfaces — cool grays (Databricks workspace palette) */
+  --bg: #f7f8f8;
+  --surface: #ffffff;
+  --sunken: #eef1f2;
+  --sidebar: #ffffff;
+  --brand-orange: #ff3621;
+
+  /* Text — navy-tinted grays */
+  --text-primary: #1b3139;
+  --text-secondary: #3e5159;
+  --text-muted: #64757c;
 
   /* Lines */
-  --border: #e8e6e1;
-  --border-strong: #d6d3cc;
+  --border: #e3e7e9;
+  --border-strong: #ccd3d6;
 
-  /* Primary */
-  --blue: #0071e3;
-  --blue-dark: #0062c4;
-  --blue-tint: #eaf3ff;
-  --blue-light: #a9cffa;
-  --blue-text: #0058b0;
+  /* Primary — Databricks product blue; orange is brand-only */
+  --blue: #1b66c9;
+  --blue-dark: #1558ad;
+  --blue-tint: #e8f1fb;
+  --blue-light: #a5c8f0;
+  --blue-text: #1558ad;
 
   /* Status */
   --success: #17703b;
@@ -36,11 +41,11 @@
   --error-bg: #fdebe9;
   --graphite: #3a3a3f;
 
-  /* Radii hierarchy */
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 22px;
+  /* Radii hierarchy — Databricks uses tighter corners */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
 
   /* Shadows — subtle, never heavy */
   --shadow-1: 0 1px 2px rgba(29, 29, 31, 0.04), 0 0 0 1px rgba(29, 29, 31, 0.03);
@@ -48,7 +53,7 @@
   --shadow-3: 0 12px 40px rgba(29, 29, 31, 0.12), 0 0 0 1px rgba(29, 29, 31, 0.04);
 
   /* Type */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter,
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, Inter,
     "Segoe UI", system-ui, sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
@@ -124,7 +129,7 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .textarea { height: auto; min-height: 84px; padding: 10px 12px; resize: vertical; line-height: 1.55; }
 .input:focus, .select:focus, .textarea:focus {
   border-color: var(--blue);
-  box-shadow: 0 0 0 3.5px rgba(0, 113, 227, 0.14);
+  box-shadow: 0 0 0 3.5px rgba(27, 102, 201, 0.16);
 }
 .input::placeholder, .textarea::placeholder { color: var(--text-muted); opacity: 0.75; }
 .input[aria-invalid="true"] { border-color: var(--error); }
@@ -154,7 +159,7 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
   box-shadow: none;
 }
 .select-quiet:hover:not(:focus) { background-color: var(--sunken); border-color: var(--border-strong); }
-.select-quiet:focus { background-color: var(--surface); border-color: var(--blue); box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.12); }
+.select-quiet:focus { background-color: var(--surface); border-color: var(--blue); box-shadow: 0 0 0 3px rgba(27, 102, 201, 0.14); }
 
 /* ── Cards & panels ────────────────────────────────────────────── */
 .card {
@@ -263,7 +268,7 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 }
 .sidebar-brand .mark {
   width: 24px; height: 24px; border-radius: 7px;
-  background: linear-gradient(135deg, #1d1d1f 0%, #3a3a3f 100%);
+  background: linear-gradient(135deg, #ff3621 0%, #ff7a54 100%);
   color: #fff; display: inline-flex; align-items: center; justify-content: center;
   font-size: 13px; font-weight: 700;
 }
@@ -297,8 +302,8 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
   text-decoration: none;
   transition: background 0.14s var(--ease), color 0.14s var(--ease);
 }
-.nav-item:hover { background: rgba(29, 29, 31, 0.05); color: var(--text-primary); text-decoration: none; }
-.nav-item.active { background: var(--surface); color: var(--text-primary); font-weight: 600; box-shadow: var(--shadow-1); }
+.nav-item:hover { background: rgba(27, 49, 57, 0.05); color: var(--text-primary); text-decoration: none; }
+.nav-item.active { background: var(--blue-tint); color: var(--blue-text); font-weight: 600; box-shadow: none; }
 .nav-item.active svg { color: var(--blue); }
 .nav-item .count {
   margin-left: auto; font-size: 11px; font-weight: 640;
@@ -314,7 +319,7 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
   height: var(--topbar-h);
-  background: rgba(251, 250, 248, 0.85);
+  background: rgba(247, 248, 248, 0.85);
   backdrop-filter: saturate(1.4) blur(12px);
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; gap: 14px;
@@ -408,7 +413,7 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 .composer {
   border-top: 1px solid var(--border);
   padding: 14px 30px 18px;
-  background: rgba(251, 250, 248, 0.9);
+  background: rgba(247, 248, 248, 0.9);
   backdrop-filter: blur(10px);
 }
 .composer-inner {
@@ -442,7 +447,7 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 }
 .skeleton {
   border-radius: var(--r-sm);
-  background: linear-gradient(100deg, var(--sunken) 40%, #faf9f7 50%, var(--sunken) 60%);
+  background: linear-gradient(100deg, var(--sunken) 40%, #f7f8f8 50%, var(--sunken) 60%);
   background-size: 200% 100%;
   animation: shimmer 1.4s ease-in-out infinite;
 }
