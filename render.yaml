@@ -18,13 +18,22 @@ services:
     # Python parsers (backend/python-pipelines/) run IN-PROCESS: the worker
     # spawns parse_once.py per document. The build installs their deps into a
     # venv (pdfplumber / python-docx / openpyxl / pandas) — no second service,
-    # no PARSE_SERVICE_URL, no token. If the venv can't be built the deploy
-    # fails loudly at build time (never a silent parse downgrade).
-    buildCommand: npm ci --include=dev && npx prisma generate && npm run build && (python3 -m venv /opt/py || (apt-get update -qq && apt-get install -y -qq python3-venv && python3 -m venv /opt/py)) && /opt/py/bin/pip install --quiet -r python-pipelines/requirements.txt
+    # no PARSE_SERVICE_URL, no token. The venv lives under /opt/render/project
+    # (writable) — /opt itself is READ-ONLY on Render's build image (Errno 30),
+    # and apt-get cannot run either, so there is no fallback: if the venv can't
+    # be built the deploy fails loudly at build time (never a silent parse
+    # downgrade).
+    buildCommand: npm ci --include=dev && npx prisma generate && npm run build && python3 -m venv /opt/render/project/py-venv && /opt/render/project/py-venv/bin/pip install --quiet -r python-pipelines/requirements.txt
     startCommand: npx prisma migrate deploy && node scripts/start-all.js
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
+      # Pinned: Render's default Python (3.14) has no wheels for the pinned
+      # pandas (2.2.3 tops out at cp313) — pip would fall back to a from-source
+      # build and the free tier cannot survive it. 3.13 wheels exist for every
+      # dependency in python-pipelines/requirements.txt.
+      - key: PYTHON_VERSION
+        value: 3.13.5
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
@@ -69,6 +78,6 @@ services:
       # (JS parsers only) or PARSE_SERVICE_URL + PIPELINES_TOKEN (remote
       # sidecar, if you ever split the Python workload out again).
       - key: LUMEN_PYTHON_BIN
-        value: /opt/py/bin/python
+        value: /opt/render/project/py-venv/bin/python
       - key: PARSE_TIMEOUT_MS
         value: "120000"
