@@ -170,6 +170,19 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .table tbody tr { transition: background 0.12s; }
 .table tbody tr:hover { background: rgba(29, 29, 31, 0.018); }
 .table td.strong, .table td:first-child { color: var(--text-primary); font-weight: 520; }
+/* Apple-style table inset: content breathes away from the card edges. */
+.table th:first-child, .table td:first-child { padding-left: 16px; }
+.table th:last-child, .table td:last-child { padding-right: 16px; }
+
+/* ── Toolbar — one quiet row of controls (filters, bulk bar) ──────
+   Every control shares a 34px height so the row reads as a single
+   instrument, macOS-toolbar style. */
+.toolbar {
+  padding: 9px 12px;
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+}
+.toolbar .input, .toolbar .select { height: 34px; font-size: 13.5px; }
+.toolbar .btn, .toolbar .btn.btn-sm { height: 34px; font-size: 13px; padding: 0 12px; }
 
 /* ── Badges & status ────────────────────────────────────────────── */
 .badge {

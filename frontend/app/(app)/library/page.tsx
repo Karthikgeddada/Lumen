@@ -461,7 +461,7 @@ export default function Library() {
         <section style={{ flex: 1, minWidth: 0 }}>
           {/* Company strip — who am I looking at */}
           {selectedEntity ? (
-            <div className="card" style={{ padding: '12px 14px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div className="card" style={{ padding: '10px 14px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <Building2 size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
               <div style={{ fontWeight: 600, fontSize: 14.5 }}>{selectedEntity.name}</div>
               <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{selectedEntity.documentCount} document{selectedEntity.documentCount === 1 ? '' : 's'}</span>
@@ -482,11 +482,14 @@ export default function Library() {
 
           {/* Email-in banner — attachments land unassigned, ready to file into a company */}
           {inboundEmail ? (
-            <div className="card" style={{ padding: '12px 14px', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <Mail size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 600 }}>Email documents straight into this data room</div>
-                <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+            <div className="card" style={{ padding: '10px 14px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 12 }}>
+              <Mail size={15} color="var(--accent)" style={{ flexShrink: 0 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Email documents straight into this data room</div>
+                <div
+                  title={`Send files as attachments to ${inboundEmail} — they arrive under “Unassigned”, ready to file into company folders.`}
+                  style={{ fontSize: 12.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
                   Send files as attachments to{' '}
                   <span className="mono" style={{ userSelect: 'all' }}>{inboundEmail}</span>{' '}
                   — they arrive under “Unassigned”, ready to file into company folders.
@@ -494,7 +497,7 @@ export default function Library() {
               </div>
               <button
                 className="btn btn-secondary btn-sm"
-                style={{ marginLeft: 'auto' }}
+                style={{ flexShrink: 0 }}
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(inboundEmail);
@@ -508,9 +511,9 @@ export default function Library() {
             </div>
           ) : null}
 
-          {/* Filters */}
-          <div className="card" style={{ padding: '10px 12px', marginBottom: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <input className="input" style={{ width: 260 }} placeholder={semantic ? 'Search names and content…' : 'Search by name…'} value={qInput}
+          {/* Filters — one quiet toolbar row, every control 34px tall */}
+          <div className="card toolbar" style={{ marginBottom: 14 }}>
+            <input className="input" style={{ flex: 1, minWidth: 180, maxWidth: 340 }} placeholder={semantic ? 'Search names and content…' : 'Search by name…'} value={qInput}
               onChange={(e) => setQInput(e.target.value)} />
             <button
               className={semantic ? 'btn btn-sm' : 'btn btn-ghost btn-sm'}
@@ -524,21 +527,21 @@ export default function Library() {
               <>
                 <select
                   className="select"
-                  style={{ width: 190 }}
+                  style={{ width: 170 }}
                   value={sel.kind === 'folder' ? sel.collectionId : ''}
                   onChange={(e) => setSel(e.target.value ? { kind: 'folder', collectionId: e.target.value } : sel.kind === 'folder' ? { kind: 'all' } : sel)}
                 >
                   <option value="">{sel.kind === 'entity' ? 'All company folders' : 'All folders'}</option>
                   {visibleFolders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                 </select>
-                <select className="select" style={{ width: 150 }} value={status} onChange={(e) => setStatus(e.target.value)}>
+                <select className="select" style={{ width: 130 }} value={status} onChange={(e) => setStatus(e.target.value)}>
                   <option value="">Any status</option>
                   <option value="COMPLETED">Ready</option>
                   <option value="PROCESSING">Processing</option>
                   <option value="QUEUED">Queued</option>
                   <option value="FAILED">Failed</option>
                 </select>
-                <select className="select" style={{ width: 160, marginLeft: 'auto' }} value={sort} onChange={(e) => setSort(e.target.value)}>
+                <select className="select" style={{ width: 150, marginLeft: 'auto' }} value={sort} onChange={(e) => setSort(e.target.value)}>
                   <option value="uploadedAt">Newest first</option>
                   <option value="name">Name A–Z</option>
                   <option value="sizeBytes">Largest</option>
@@ -551,11 +554,11 @@ export default function Library() {
       {!isTrash ? (<>
       {/* Bulk action bar — appears when rows are selected via checkboxes */}
       {checked.size > 0 && can('EDITOR') ? (
-        <div className="card" style={{ padding: '10px 12px', marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="card toolbar" style={{ marginBottom: 12 }}>
           <span style={{ fontSize: 13, fontWeight: 600 }}>{checked.size} selected</span>
           <select
             className="select"
-            style={{ width: 210 }}
+            style={{ width: 200 }}
             value=""
             title="Move the selected documents to a folder"
             onChange={async (e) => {
@@ -574,7 +577,7 @@ export default function Library() {
           </select>
           <select
             className="select"
-            style={{ width: 190 }}
+            style={{ width: 180 }}
             value=""
             title="Tag the selected documents to a company"
             onChange={async (e) => {
