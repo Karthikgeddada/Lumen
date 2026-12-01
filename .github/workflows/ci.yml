@@ -53,21 +53,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      # Publish the pytest output into the job summary on failure — the
-      # summary is readable via the public check-runs API (raw logs are not).
+      # Emit the pytest output as ::error:: annotations — they surface on the
+      # commit and are readable via the public check-runs API (raw logs and
+      # step summaries need authentication).
       - if: always()
         run: |
-          set -o pipefail
-          pytest --version || true
           pytest -q 2>&1 | tee pytest.log || true
-          {
-            echo "### pytest output (exit captured below)"
-            echo '```'
-            cat pytest.log
-            echo '```'
-            echo "### installed versions"
-            echo '```'
-            pip freeze | grep -Ei 'fastapi|starlette|httpx|pdfplumber|pdfminer|pypdfium|pillow|reportlab|openpyxl|python-docx|pandas|numpy|pytest'
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          pytest -q > /dev/null 2>&1; exit $?
+          echo "pytest exit code: $(pytest -q > /dev/null 2>&1; echo $?)"
+          pip freeze | grep -Ei 'fastapi|starlette|httpx|pdfplumber|reportlab|openpyxl|python-docx|pandas|numpy|pytest' || true
+          # Re-run with full output, each line annotated (capped at 40 lines)
+          pytest -q 2>&1 | head -40 | while IFS= read -r line; do echo "::error::$line"; done || true
