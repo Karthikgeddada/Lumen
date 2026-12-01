@@ -106,9 +106,14 @@ function pageWindow(cur: number, pages: number): (number | '…')[] {
 
 // Poll only while something is still processing — an idle library doesn't
 // need a request every 8 seconds. Passed directly as SWR's refreshInterval,
-// which calls it with the latest data each cycle.
-function pollWhileProcessing(latest?: { documents?: { status?: string }[] } | null): number {
-  return latest?.documents?.some((d) => d.status === 'QUEUED' || d.status === 'PROCESSING') ? 8000 : 0;
+// which calls it with the latest data each cycle. The parameter stays loose
+// (docs typed as unknown[]): SWR checks refreshInterval's parameter
+// contravariantly, and the trash hook's rows have no `status` field, so a
+// { status?: string } shape fails the weak-type check and rejects the whole
+// useSWR overload (TS2769).
+function pollWhileProcessing(latest?: { documents?: unknown[] } | null): number {
+  const docs = (latest?.documents ?? []) as Array<{ status?: string }>;
+  return docs.some((d) => d.status === 'QUEUED' || d.status === 'PROCESSING') ? 8000 : 0;
 }
 
 export default function Library() {
