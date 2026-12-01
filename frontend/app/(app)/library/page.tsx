@@ -104,6 +104,13 @@ function pageWindow(cur: number, pages: number): (number | '…')[] {
   return out;
 }
 
+// Poll only while something is still processing — an idle library doesn't
+// need a request every 8 seconds. Passed directly as SWR's refreshInterval,
+// which calls it with the latest data each cycle.
+function pollWhileProcessing(latest?: { documents?: { status?: string }[] } | null): number {
+  return latest?.documents?.some((d) => d.status === 'QUEUED' || d.status === 'PROCESSING') ? 8000 : 0;
+}
+
 export default function Library() {
   const router = useRouter();
   const params = useSearchParams();
@@ -111,6 +118,14 @@ export default function Library() {
   const wid = workspace?.workspace.id;
 
   const [q, setQ] = useState('');
+  // Debounced mirror of the search box — the SWR key (and the page reset /
+  // selection clear driven by q) only changes 300ms after typing stops,
+  // instead of firing a request per keystroke.
+  const [qInput, setQInput] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setQ(qInput), 300);
+    return () => clearTimeout(t);
+  }, [qInput]);
   // Semantic search: passes semantic=1 to the list endpoint — the backend
   // embeds the query and merges pgvector content hits with name matches.
   const [semantic, setSemantic] = useState(false);
@@ -154,7 +169,7 @@ export default function Library() {
   const key = wid && !isTrash ? `/api/workspaces/${wid}/documents${qs({ q, collectionId: selFolder, entityId: entityIdParam, status, sort, page, limit: PAGE_SIZE, ...(semantic && q ? { semantic: 1 } : {}) })}` : null;
 
   const { data, isLoading, mutate, error } = useSWR(key, (k: string) => api<{ documents: Doc[]; meta: { total: number; page: number; pages: number } }>(k), {
-    refreshInterval: 8000,
+    refreshInterval: pollWhileProcessing,
   });
   // Any filter/scope/sort change restarts at page 1, and a result set that
   // shrank (deletes, filters) clamps the current page so the pager can never
@@ -172,7 +187,7 @@ export default function Library() {
   const { data: trashData, isLoading: trashLoading, mutate: mutateTrash } = useSWR(
     trashKey,
     (k: string) => api<{ documents: TrashDoc[]; meta: { total: number; page: number; pages: number } }>(k),
-    { refreshInterval: 8000 },
+    { refreshInterval: pollWhileProcessing },
   );
   const trashPages = trashData?.meta.pages ?? 1;
   const trashPage = Math.min(page, trashPages);
@@ -491,8 +506,8 @@ export default function Library() {
 
           {/* Filters */}
           <div className="card" style={{ padding: '10px 12px', marginBottom: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <input className="input" style={{ width: 260 }} placeholder={semantic ? 'Search names and content…' : 'Search by name…'} value={q}
-              onChange={(e) => setQ(e.target.value)} />
+            <input className="input" style={{ width: 260 }} placeholder={semantic ? 'Search names and content…' : 'Search by name…'} value={qInput}
+              onChange={(e) => setQInput(e.target.value)} />
             <button
               className={semantic ? 'btn btn-sm' : 'btn btn-ghost btn-sm'}
               onClick={() => setSemantic((v) => !v)}
@@ -603,7 +618,8 @@ export default function Library() {
             ) : undefined}
           />
         ) : (
-          <table className="table">
+          <div style={{ overflowX: 'auto' }}>
+          <table className="table" style={{ minWidth: 860 }}>
             <thead>
               <tr>
                 {can('EDITOR') ? (
@@ -747,8 +763,8 @@ export default function Library() {
                       </select>
                     ) : (doc.collection?.name ?? <span style={{ color: 'var(--text-muted)' }}>—</span>)}
                   </td>
-                  <td className="mono" style={{ fontSize: 12.5 }}>{doc.pageCount ?? '—'}</td>
-                  <td style={{ fontSize: 12.5 }}>{formatBytes(doc.sizeBytes)}</td>
+                  <td className="mono" style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>{doc.pageCount ?? '—'}</td>
+                  <td style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>{formatBytes(doc.sizeBytes)}</td>
                   <td><DocStatusBadge status={doc.status} /></td>
                   <td style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{timeAgo(doc.uploadedAt)}</td>
                   <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -778,6 +794,7 @@ export default function Library() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 
@@ -821,7 +838,8 @@ export default function Library() {
             />
           ) : (
             <>
-              <table className="table">
+              <div style={{ overflowX: 'auto' }}>
+              <table className="table" style={{ minWidth: 700 }}>
                 <thead>
                   <tr><th>Document</th><th>Company</th><th>Folder</th><th>Size</th><th>Deleted</th><th></th></tr>
                 </thead>
@@ -839,7 +857,7 @@ export default function Library() {
                       </td>
                       <td style={{ fontSize: 12.5 }}>{doc.entity?.name ?? <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
                       <td style={{ fontSize: 12.5 }}>{doc.collection?.name ?? <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
-                      <td style={{ fontSize: 12.5 }}>{formatBytes(doc.sizeBytes)}</td>
+                      <td style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>{formatBytes(doc.sizeBytes)}</td>
                       <td style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{timeAgo(doc.deletedAt)}</td>
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {can('EDITOR') ? (
@@ -870,6 +888,7 @@ export default function Library() {
                   ))}
                 </tbody>
               </table>
+              </div>
               <div style={{ padding: '10px 14px', fontSize: 12.5, color: 'var(--text-muted)', borderTop: '1px solid var(--border, #e5e5e5)', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                 <span>Deleted documents are kept for 30 days, then permanently removed.</span>
                 {trashData.meta.pages > 1 ? (
