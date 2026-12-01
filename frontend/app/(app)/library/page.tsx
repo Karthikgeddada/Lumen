@@ -126,6 +126,10 @@ export default function Library() {
     const t = setTimeout(() => setQ(qInput), 300);
     return () => clearTimeout(t);
   }, [qInput]);
+  // Delete confirmations use a styled in-app dialog (Cancel / Confirm)
+  // instead of the browser's native confirm() popup.
+  const [confirm, setConfirm] = useState<null | { title: string; message: string; confirmLabel: string; run: () => Promise<void> }>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   // Semantic search: passes semantic=1 to the list endpoint — the backend
   // embeds the query and merges pgvector content hits with name matches.
   const [semantic, setSemantic] = useState(false);
@@ -591,11 +595,15 @@ export default function Library() {
             className="btn btn-ghost btn-sm"
             style={{ color: '#c0392b' }}
             title="Move the selected documents to the Trash"
-            onClick={async () => {
-              if (!window.confirm(`Delete ${checked.size} document${checked.size === 1 ? '' : 's'}? They move to the Trash, where they stay for 30 days.`)) return;
-              await api(`/api/workspaces/${wid}/documents/bulk-delete`, { method: 'POST', body: { documentIds: [...checked] } });
-              setChecked(new Set()); mutate(); refetchTree();
-            }}
+            onClick={() => setConfirm({
+              title: `Delete ${checked.size} document${checked.size === 1 ? '' : 's'}?`,
+              message: 'They move to the Trash, where they stay for 30 days — restorable until then.',
+              confirmLabel: 'Confirm',
+              run: async () => {
+                await api(`/api/workspaces/${wid}/documents/bulk-delete`, { method: 'POST', body: { documentIds: [...checked] } });
+                setChecked(new Set()); mutate(); refetchTree();
+              },
+            })}
           >
             <Trash2 size={13} /> Delete
           </button>
@@ -781,11 +789,15 @@ export default function Library() {
                           </button>
                         ) : null}
                         <button className="btn btn-ghost btn-sm" title="Delete document" style={{ color: '#c0392b' }}
-                          onClick={async () => {
-                            if (!window.confirm(`Delete "${doc.name}"? It moves to the Trash and stays there for 30 days — restore it any time before that.`)) return;
-                            await api(`/api/workspaces/${wid}/documents/${doc.id}`, { method: 'DELETE' });
-                            mutate();
-                          }}>
+                          onClick={() => setConfirm({
+                            title: 'Delete this document?',
+                            message: `“${doc.name}” moves to the Trash and stays there for 30 days — restore it any time before that.`,
+                            confirmLabel: 'Confirm',
+                            run: async () => {
+                              await api(`/api/workspaces/${wid}/documents/${doc.id}`, { method: 'DELETE' });
+                              mutate();
+                            },
+                          })}>
                           <Trash2 size={13} /> Delete
                         </button>
                       </>
@@ -875,11 +887,15 @@ export default function Library() {
                               <RotateCcw size={13} /> Restore
                             </button>
                             <button className="btn btn-ghost btn-sm" title="Delete permanently" style={{ color: '#c0392b' }}
-                              onClick={async () => {
-                                if (!window.confirm(`Permanently delete “${doc.name}”? This cannot be undone.`)) return;
-                                await api(`/api/workspaces/${wid}/documents/trash/${doc.id}/purge`, { method: 'POST' });
-                                mutateTrash(); refetchTree();
-                              }}>
+                              onClick={() => setConfirm({
+                                title: 'Delete forever?',
+                                message: `“${doc.name}” will be permanently deleted, along with its file and analysis. This cannot be undone.`,
+                                confirmLabel: 'Delete forever',
+                                run: async () => {
+                                  await api(`/api/workspaces/${wid}/documents/trash/${doc.id}/purge`, { method: 'POST' });
+                                  mutateTrash(); refetchTree();
+                                },
+                              })}>
                               <Trash2 size={13} /> Delete forever
                             </button>
                           </>
@@ -1006,6 +1022,34 @@ export default function Library() {
         defaultParent={sel.kind === 'entity' ? sel.entityId : ''}
         onSaved={() => refetchTree()}
       />
+
+      {/* Delete confirmation — styled Cancel / Confirm dialog replacing the
+          browser's native confirm(). */}
+      <Modal open={!!confirm} onClose={() => { if (!confirmBusy) setConfirm(null); }} title={confirm?.title ?? ''} width={420}>
+        <div style={{ fontSize: 13.5, color: 'var(--text-secondary)', marginBottom: 18 }}>{confirm?.message}</div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button className="btn btn-secondary" disabled={confirmBusy} onClick={() => setConfirm(null)}>Cancel</button>
+          <button
+            className="btn btn-primary"
+            style={confirm?.confirmLabel === 'Delete forever' ? { background: '#c0392b', borderColor: '#c0392b' } : undefined}
+            disabled={confirmBusy}
+            onClick={async () => {
+              if (!confirm) return;
+              setConfirmBusy(true);
+              try {
+                await confirm.run();
+                setConfirm(null);
+              } catch (err) {
+                window.alert(err instanceof Error ? err.message : 'Action failed.');
+              } finally {
+                setConfirmBusy(false);
+              }
+            }}
+          >
+            {confirmBusy ? 'Working…' : (confirm?.confirmLabel ?? 'Confirm')}
+          </button>
+        </div>
+      </Modal>
     </main>
   );
 }
