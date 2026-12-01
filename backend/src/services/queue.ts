@@ -11,8 +11,12 @@ export async function enqueue(
   type: JobType,
   payload: Record<string, unknown>,
   opts: { delayMs?: number; maxAttempts?: number } = {},
+  // Pass a transaction client to enqueue INSIDE a transaction (e.g. the
+  // folder-import confirm, so docs can never be marked QUEUED without their
+  // job existing). Defaults to the global prisma client.
+  client: Pick<typeof prisma, 'job'> = prisma,
 ): Promise<string> {
-  const job = await prisma.job.create({
+  const job = await client.job.create({
     data: {
       type,
       payload: payload as unknown as object,

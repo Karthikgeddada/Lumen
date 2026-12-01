@@ -186,7 +186,22 @@ router.post(
       });
 
       const key = storageKey(ws.id, doc.id, ext);
-      await putObject(key, att.buffer, att.mimeType);
+      try {
+        await putObject(key, att.buffer, att.mimeType);
+      } catch (e) {
+        await prisma.document.delete({ where: { id: doc.id } });
+        rejected.push({ file: att.name, reason: 'Storage write failed; document was not saved.' });
+        await audit({
+          workspaceId: ws.id,
+          actorId: null,
+          action: 'document.storage_rejected',
+          targetType: 'document',
+          targetId: doc.id,
+          meta: { name: att.name, from, subject, error: String(e) },
+          ip: req.ip,
+        });
+        continue;
+      }
 
       await prisma.$transaction([
         prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: 'QUEUED' } }),

@@ -262,9 +262,14 @@ model Collection {
   parent    Collection?  @relation("CollectionFolders", fields: [parentId], references: [id], onDelete: SetNull)
   children  Collection[] @relation("CollectionFolders")
 
-  @@unique([workspaceId, name])
   @@index([parentId])
   @@index([entityId])
+  @@index([workspaceId, name])
+  // Folder names are unique among SIBLINGS (per parent), not workspace-wide —
+  // enforced by two partial unique indexes created in migration
+  // 20261203_folder_uniqueness (Prisma cannot express partial indexes):
+  //   (workspaceId, parentId, name) WHERE parentId IS NOT NULL AND deletedAt IS NULL
+  //   (workspaceId, name)           WHERE parentId IS NULL     AND deletedAt IS NULL
 }
 
 model Document {

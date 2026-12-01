@@ -87,7 +87,15 @@ router.post(
       });
 
       const key = storageKey(req.ws!.id, doc.id, ext);
-      await putObject(key, file.buffer, file.mimetype || 'application/octet-stream');
+      try {
+        await putObject(key, file.buffer, file.mimetype || 'application/octet-stream');
+      } catch {
+        // Storage write failed: roll the row back so no zombie UPLOADING
+        // document (storageKey 'pending') haunts the Data Room forever.
+        await prisma.document.delete({ where: { id: doc.id } }).catch(() => {});
+        rejected.push({ file: file.originalname, reason: 'Storage write failed — please try again.' });
+        continue;
+      }
 
       await prisma.$transaction([
         prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: 'QUEUED' } }),
@@ -221,7 +229,13 @@ router.post(
       });
 
       const key = storageKey(req.ws!.id, doc.id, ext);
-      await putObject(key, file.buffer, file.mimetype || 'application/octet-stream');
+      try {
+        await putObject(key, file.buffer, file.mimetype || 'application/octet-stream');
+      } catch {
+        await prisma.document.delete({ where: { id: doc.id } }).catch(() => {});
+        rejected.push({ file: file.originalname, reason: 'Storage write failed — please try again.' });
+        continue;
+      }
       await prisma.$transaction([
         prisma.document.update({ where: { id: doc.id }, data: { storageKey: key } }),
         prisma.workspace.update({ where: { id: req.ws!.id }, data: { storageUsedBytes: { increment: file.size } } }),
@@ -338,9 +352,16 @@ router.post(
       if (!collection) throw new ApiError(404, 'NOT_FOUND', 'Folder not found.');
       destId = collection.id;
     } else if (entityId) {
-      destId = (await prisma.collection.create({
-        data: { workspaceId: req.ws!.id, name: batch.name, parentId: null, entityId, kind: 'CUSTOM', createdById: req.auth!.userId },
-      })).id;
+      try {
+        destId = (await prisma.collection.create({
+          data: { workspaceId: req.ws!.id, name: batch.name, parentId: null, entityId, kind: 'CUSTOM', createdById: req.auth!.userId },
+        })).id;
+      } catch (e) {
+        if ((e as { code?: string }).code === 'P2002') {
+          throw new ApiError(409, 'NAME_TAKEN', `A folder named “${batch.name}” already exists at the destination — pick an existing folder instead.`);
+        }
+        throw e;
+      }
     }
 
     const docs = await prisma.document.findMany({
@@ -348,52 +369,97 @@ router.post(
       select: { id: true, name: true, intakePath: true },
     });
 
-    // Find-or-create the folder chain for every distinct sub-path under the
-    // destination; folders are entity-scoped when a company was picked.
-    const folderCache = new Map<string, string>(); // folder path -> collectionId
-    async function ensureFolder(path: string): Promise<string> {
-      const cached = folderCache.get(path);
-      if (cached) return cached;
-      const segs = path.split('/');
-      const parentPath = segs.slice(0, -1).join('/');
-      const parentId = parentPath ? await ensureFolder(parentPath) : destId;
-      const name = segs[segs.length - 1];
-      const existing = await prisma.collection.findFirst({
-        where: { name, parentId, workspaceId: req.ws!.id, deletedAt: null },
-        select: { id: true },
-      });
-      const id = existing?.id ?? (await prisma.collection.create({
-        data: { workspaceId: req.ws!.id, name, parentId, entityId, kind: 'CUSTOM', createdById: req.auth!.userId },
-      })).id;
-      folderCache.set(path, id);
-      return id;
+    // Everything — folder chain, filing, job inserts, batch confirmation —
+    // happens in ONE transaction. A failure mid-way can no longer leave a
+    // half-filed batch whose re-confirm would enqueue duplicate documents;
+    // the Job rows only become visible to workers when the transaction
+    // commits. Folder names are unique among SIBLINGS (migration
+    // 20261203_folder_uniqueness), so two companies may share "Q3 2026".
+    const filed: { id: string; name: string }[] = [];
+    let folderCount = 0;
+    try {
+      await prisma.$transaction(
+        async (tx) => {
+          const folderCache = new Map<string, string>(); // folder path -> collectionId
+          async function ensureFolder(path: string): Promise<string> {
+            const cached = folderCache.get(path);
+            if (cached) return cached;
+            const segs = path.split('/');
+            const parentPath = segs.slice(0, -1).join('/');
+            const parentId = parentPath ? await ensureFolder(parentPath) : destId;
+            const name = segs[segs.length - 1];
+            const existing = await tx.collection.findFirst({
+              where: { name, parentId, workspaceId: req.ws!.id, deletedAt: null },
+              select: { id: true },
+            });
+            if (existing) {
+              folderCache.set(path, existing.id);
+              return existing.id;
+            }
+            try {
+              const created = await tx.collection.create({
+                data: { workspaceId: req.ws!.id, name, parentId, entityId, kind: 'CUSTOM', createdById: req.auth!.userId },
+              });
+              folderCache.set(path, created.id);
+              return created.id;
+            } catch (e) {
+              // Two confirms racing to create the same sibling folder: the
+              // partial unique index picked a winner — share its folder.
+              if ((e as { code?: string }).code === 'P2002') {
+                const winner = await tx.collection.findFirst({
+                  where: { name, parentId, workspaceId: req.ws!.id, deletedAt: null },
+                  select: { id: true },
+                });
+                if (winner) {
+                  folderCache.set(path, winner.id);
+                  return winner.id;
+                }
+              }
+              throw e;
+            }
+          }
+
+          for (const d of docs) {
+            const segs = (d.intakePath ?? d.name).split('/');
+            const folderPath = segs.slice(0, -1).join('/');
+            const collectionId = folderPath ? await ensureFolder(folderPath) : destId;
+            await tx.document.update({
+              where: { id: d.id },
+              data: { collectionId, entityId, status: 'QUEUED' },
+            });
+            await enqueue('PROCESS_DOCUMENT', { documentId: d.id }, {}, tx);
+            filed.push({ id: d.id, name: d.name });
+          }
+
+          await tx.intakeBatch.update({
+            where: { id: batch.id },
+            data: { status: 'CONFIRMED', confirmedAt: new Date() },
+          });
+          folderCount = folderCache.size;
+        },
+        // 200 staged files × several statements each — the default 5s
+        // interactive-transaction timeout is not enough on a cold Neon pool.
+        { timeout: 30_000, maxWait: 10_000 },
+      );
+    } catch (e) {
+      if ((e as { code?: string }).code === 'P2002') {
+        throw new ApiError(409, 'NAME_TAKEN', 'A folder with this name already exists at the destination — rename it and confirm again. Nothing was filed.');
+      }
+      throw e;
     }
 
-    for (const d of docs) {
-      const segs = (d.intakePath ?? d.name).split('/');
-      const folderPath = segs.slice(0, -1).join('/');
-      const collectionId = folderPath ? await ensureFolder(folderPath) : destId;
-      await prisma.document.update({
-        where: { id: d.id },
-        data: { collectionId, entityId, status: 'QUEUED' },
-      });
-      await enqueue('PROCESS_DOCUMENT', { documentId: d.id });
+    for (const d of filed) {
       await audit({
         workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'document.uploaded',
         targetType: 'document', targetId: d.id, meta: { name: d.name, via: 'folder-import' }, ip: req.ip,
       });
     }
-
-    await prisma.intakeBatch.update({
-      where: { id: batch.id },
-      data: { status: 'CONFIRMED', confirmedAt: new Date() },
-    });
     await audit({
       workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'folderimport.confirmed',
       targetType: 'intake_batch', targetId: batch.id,
-      meta: { name: batch.name, files: docs.length, folders: folderCache.size, entityId }, ip: req.ip,
+      meta: { name: batch.name, files: filed.length, folders: folderCount, entityId }, ip: req.ip,
     });
-    res.json({ ok: true, filed: docs.length, folders: folderCache.size });
+    res.json({ ok: true, filed: filed.length, folders: folderCount });
   }),
 );
 
@@ -537,15 +603,24 @@ router.delete(
   requireAuth,
   asyncH(async (req, res) => {
     const { workspaceId } = await assertDocAccess(req, req.params.documentId, 'EDITOR');
-    const doc = await prisma.document.update({
-      where: { id: req.params.documentId },
+    // Idempotent: only the FIRST delete decrements the quota counter. A
+    // double-delete (double-click, retried request) used to subtract the
+    // file's bytes twice and let the workspace drift under its real usage.
+    const del = await prisma.document.updateMany({
+      where: { id: req.params.documentId, workspaceId, deletedAt: null },
       data: { deletedAt: new Date() },
     });
-    await prisma.workspace.update({
-      where: { id: workspaceId },
-      data: { storageUsedBytes: { decrement: doc.sizeBytes } },
-    });
-    await audit({ workspaceId, actorId: req.auth!.userId, action: 'document.deleted', targetType: 'document', targetId: doc.id });
+    if (del.count === 1) {
+      const doc = await prisma.document.findUnique({
+        where: { id: req.params.documentId },
+        select: { sizeBytes: true },
+      });
+      await prisma.workspace.update({
+        where: { id: workspaceId },
+        data: { storageUsedBytes: { decrement: doc!.sizeBytes } },
+      });
+      await audit({ workspaceId, actorId: req.auth!.userId, action: 'document.deleted', targetType: 'document', targetId: req.params.documentId });
+    }
     res.json({ ok: true });
   }),
 );

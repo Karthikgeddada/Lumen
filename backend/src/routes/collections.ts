@@ -126,13 +126,20 @@ router.post(
       });
       if (existing) throw new ApiError(400, 'PERIOD_EXISTS', `A “${body.periodKey}” folder already exists for this company.`);
     }
-    const collection = await prisma.collection.create({
-      data: {
-        workspaceId: req.ws!.id, name: body.name, description: body.description,
-        parentId: body.parentId || null, createdById: req.auth!.userId,
-        entityId: body.entityId || null, kind, periodKey: kind === 'PERIOD' ? body.periodKey || null : null,
-      },
-    });
+    const collection = await prisma.collection
+      .create({
+        data: {
+          workspaceId: req.ws!.id, name: body.name, description: body.description,
+          parentId: body.parentId || null, createdById: req.auth!.userId,
+          entityId: body.entityId || null, kind, periodKey: kind === 'PERIOD' ? body.periodKey || null : null,
+        },
+      })
+      .catch((e: { code?: string }) => {
+        if (e.code === 'P2002') {
+          throw new ApiError(409, 'NAME_TAKEN', `A folder named “${body.name}” already exists here.`);
+        }
+        throw e;
+      });
     await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'collection.created', targetType: 'collection', targetId: collection.id, meta: { kind, entityId: body.entityId ?? null, periodKey: body.periodKey ?? null } });
     res.status(201).json({ collection });
   }),
@@ -179,15 +186,22 @@ router.patch(
         throw new ApiError(400, 'DEPTH_LIMIT', `Folders can nest at most ${MAX_FOLDER_DEPTH} levels deep.`);
       }
     }
-    const collection = await prisma.collection.update({
-      where: { id: existing.id },
-      data: {
-        ...(body.name !== undefined ? { name: body.name } : {}),
-        ...(body.description !== undefined ? { description: body.description } : {}),
-        ...(body.parentId !== undefined ? { parentId: body.parentId || null } : {}),
-        ...(body.entityId !== undefined ? { entityId: body.entityId || null } : {}),
-      },
-    });
+    const collection = await prisma.collection
+      .update({
+        where: { id: existing.id },
+        data: {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.parentId !== undefined ? { parentId: body.parentId || null } : {}),
+          ...(body.entityId !== undefined ? { entityId: body.entityId || null } : {}),
+        },
+      })
+      .catch((e: { code?: string }) => {
+        if (e.code === 'P2002') {
+          throw new ApiError(409, 'NAME_TAKEN', `A folder named “${body.name ?? existing.name}” already exists at the destination.`);
+        }
+        throw e;
+      });
     await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'collection.updated', targetType: 'collection', targetId: collection.id, meta: { parentId: body.parentId ?? undefined, entityId: body.entityId ?? undefined } });
     res.json({ collection });
   }),
