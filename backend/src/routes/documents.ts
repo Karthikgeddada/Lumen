@@ -433,7 +433,6 @@ router.delete(
 
 // Library listing with search / filter / sort / pagination.
 router.get(
-router.get(
   '/',
   requireAuth,
   requireWorkspace('VIEWER'),
@@ -456,7 +455,7 @@ router.get(
       ...(entityIdRaw ? { entityId: entityIdRaw === 'none' ? null : entityIdRaw } : {}),
       // Staged files belong to an unconfirmed folder import — hidden from
       // the Data Room until the batch is confirmed or cancelled.
-      ...(status ? { status: status as never } : { status: { not: 'STAGED' } }),
+      ...(status ? { status: status as never } : { status: { not: 'STAGED' as const } }),
     };
 
     const [total, documents] = await Promise.all([

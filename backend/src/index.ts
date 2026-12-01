@@ -20,7 +20,7 @@ import notificationRoutes from './routes/notifications';
 import covenantRoutes from './routes/covenants';
 import qualityRoutes from './routes/quality';
 import inboundEmailRoutes from './routes/inboundEmail';
-import { dataroomRoutes } from './routes/dataroom';
+import dataroomRoutes from './routes/dataroom';
 import certificateRoutes from './routes/certificates';
 import reportRoutes from './routes/reports';
 

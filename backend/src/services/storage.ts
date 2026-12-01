@@ -145,11 +145,14 @@ export function verifyFileToken(docId: string, t: string | undefined): boolean {
 export async function presignedDownloadUrl(key: string, filename: string, ttlSec = 300): Promise<string> {
   if (useDb) {
     // key format: workspaces/<workspaceId>/documents/<documentId>/original.<ext>
-    const docId = key.split('/')[3];
+    // The streaming route is mounted at /api/workspaces/:workspaceId/documents/:documentId/file.
+    const parts = key.split('/');
+    const workspaceId = parts[1];
+    const docId = parts[3];
     const exp = Date.now() + ttlSec * 1000;
     const name = encodeURIComponent(filename);
     const base = process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_API_URL || '';
-    return `${base}/api/documents/${docId}/file?t=${exp}.${fileToken(docId, exp)}&name=${name}`;
+    return `${base}/api/workspaces/${workspaceId}/documents/${docId}/file?t=${exp}.${fileToken(docId, exp)}&name=${name}`;
   }
   const cmd = new GetObjectCommand({
     Bucket: config.storage.bucket,
