@@ -655,7 +655,7 @@ export default function Library() {
                     />
                   </th>
                 ) : null}
-                <th>Document</th><th>Company</th><th>Collection</th><th>Pages</th><th>Size</th><th>Status</th><th>Uploaded</th><th></th>
+                <th>Document</th><th>Company</th><th>Collection</th><th>Size</th><th>Status</th><th>Uploaded</th><th></th>
               </tr>
             </thead>
             <tbody>
@@ -748,8 +748,7 @@ export default function Library() {
                     ) : null}
                     {can('EDITOR') && !doc.isDemo ? (
                       <select
-                        className="select"
-                        style={{ fontSize: 12, padding: '2px 6px', width: 130 }}
+                        className="select select-quiet"
                         value={doc.entity?.id ?? ''}
                         title="Tag to company"
                         onChange={async (e) => {
@@ -765,8 +764,7 @@ export default function Library() {
                   <td>
                     {can('EDITOR') && !doc.isDemo ? (
                       <select
-                        className="select"
-                        style={{ fontSize: 12, padding: '2px 6px', width: 130 }}
+                        className="select select-quiet"
                         value={doc.collection?.id ?? ''}
                         title="Move to folder"
                         onChange={async (e) => {
@@ -779,8 +777,7 @@ export default function Library() {
                       </select>
                     ) : (doc.collection?.name ?? <span style={{ color: 'var(--text-muted)' }}>—</span>)}
                   </td>
-                  <td className="mono" style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>{doc.pageCount ?? '—'}</td>
-                  <td style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>{formatBytes(doc.sizeBytes)}</td>
+                  <td style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>{doc.pageCount ? `${doc.pageCount} pp  ` : ''}{formatBytes(doc.sizeBytes)}</td>
                   <td><DocStatusBadge status={doc.status} /></td>
                   <td style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{timeAgo(doc.uploadedAt)}</td>
                   <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>

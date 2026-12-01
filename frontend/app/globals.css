@@ -131,6 +131,31 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .field .hint { font-size: 12px; color: var(--text-muted); }
 .field .error-text { font-size: 12px; color: var(--error); font-weight: 500; }
 
+/* Native selects, restyled: custom chevron, no browser chrome. Applies to
+   every <select class="select"> in the app (filters, bulk bar, dialogs). */
+.select {
+  appearance: none; -webkit-appearance: none; -moz-appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%236e6e73' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 10px 6px;
+  text-overflow: ellipsis;
+}
+.select option { font-size: 13.5px; }
+
+/* Quiet in-table select: borderless until hover, so rows read as text with
+   an affordance instead of a grid of boxed form controls. */
+.select-quiet {
+  height: 28px; padding: 0 24px 0 8px; max-width: 150px;
+  font-size: 12.5px; color: var(--text-secondary);
+  background-color: transparent;
+  border-color: transparent; border-radius: 7px;
+  box-shadow: none;
+}
+.select-quiet:hover:not(:focus) { background-color: var(--sunken); border-color: var(--border-strong); }
+.select-quiet:focus { background-color: var(--surface); border-color: var(--blue); box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.12); }
+
 /* ── Cards & panels ────────────────────────────────────────────── */
 .card {
   background: var(--surface);
@@ -173,6 +198,18 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 /* Apple-style table inset: content breathes away from the card edges. */
 .table th:first-child, .table td:first-child { padding-left: 16px; }
 .table th:last-child, .table td:last-child { padding-right: 16px; }
+/* Headers never wrap into two lines ("UPLOADED" truncating to "UPL" reads
+   as broken); numeric cells align on tabular figures. */
+.table th { white-space: nowrap; }
+.table td { font-variant-numeric: tabular-nums; }
+
+/* Native checkboxes: system accent instead of browser-default blue. */
+input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
+
+/* When a wide table does overflow on narrow windows, the scroll is quiet
+   but discoverable. */
+.table-scroll::-webkit-scrollbar { height: 8px; }
+.table-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
 
 /* ── Toolbar — one quiet row of controls (filters, bulk bar) ──────
    Every control shares a 34px height so the row reads as a single
