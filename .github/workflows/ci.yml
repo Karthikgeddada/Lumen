@@ -55,16 +55,19 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-dev.txt
       # Publish the pytest output into the job summary on failure — the
       # summary is readable via the public check-runs API (raw logs are not).
-      - run: |
+      - if: always()
+        run: |
           set -o pipefail
-          pytest -q 2>&1 | tee pytest.log
-          code=${PIPESTATUS[0]}
-          if [ "$code" -ne 0 ]; then
-            {
-              echo "### pytest failure output"
-              echo '```'
-              cat pytest.log
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "$code"
+          pytest --version || true
+          pytest -q 2>&1 | tee pytest.log || true
+          {
+            echo "### pytest output (exit captured below)"
+            echo '```'
+            cat pytest.log
+            echo '```'
+            echo "### installed versions"
+            echo '```'
+            pip freeze | grep -Ei 'fastapi|starlette|httpx|pdfplumber|pdfminer|pypdfium|pillow|reportlab|openpyxl|python-docx|pandas|numpy|pytest'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          pytest -q > /dev/null 2>&1; exit $?
