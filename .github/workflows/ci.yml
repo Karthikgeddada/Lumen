@@ -53,4 +53,18 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      - run: pytest -q
+      # Publish the pytest output into the job summary on failure — the
+      # summary is readable via the public check-runs API (raw logs are not).
+      - run: |
+          set -o pipefail
+          pytest -q 2>&1 | tee pytest.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            {
+              echo "### pytest failure output"
+              echo '```'
+              cat pytest.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
