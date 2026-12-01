@@ -17,7 +17,8 @@
     "migrate:deploy": "prisma migrate deploy",
     "migrate:dev": "prisma migrate dev",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "backup": "tsx src/scripts/backup.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

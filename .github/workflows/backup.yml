@@ -1,0 +1,46 @@
+# Nightly cross-provider backup: pg_dump of the Neon production database,
+# uploaded to the Supabase Storage bucket. See docs/INFRASTRUCTURE.md §6.2.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   DIRECT_URL           — Neon UNPOOLED connection string (pg_dump cannot run
+#                          through PgBouncer)
+#   STORAGE_ENDPOINT     — e.g. https://<project-ref>.supabase.co/storage/v1/s3
+#   STORAGE_BUCKET       — e.g. lumen-docs
+#   STORAGE_REGION       — e.g. ap-northeast-2
+#   STORAGE_ACCESS_KEY / STORAGE_SECRET_KEY — Supabase Storage S3 keys
+# Optional: BACKUP_KEEP (nights retained, default 30), BACKUP_PREFIX.
+
+name: nightly-backup
+
+on:
+  schedule:
+    - cron: '30 3 * * *' # 03:30 UTC daily
+  workflow_dispatch: {} # manual run for the first backup and restore drills
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest # pg_dump ships with the runner image
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install backend deps
+        working-directory: backend
+        run: npm ci
+
+      - name: Dump database and upload to Supabase Storage
+        working-directory: backend
+        env:
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          STORAGE_ENDPOINT: ${{ secrets.STORAGE_ENDPOINT }}
+          STORAGE_BUCKET: ${{ secrets.STORAGE_BUCKET }}
+          STORAGE_REGION: ${{ secrets.STORAGE_REGION }}
+          STORAGE_ACCESS_KEY: ${{ secrets.STORAGE_ACCESS_KEY }}
+          STORAGE_SECRET_KEY: ${{ secrets.STORAGE_SECRET_KEY }}
+          BACKUP_KEEP: ${{ vars.BACKUP_KEEP }}
+          BACKUP_PREFIX: ${{ vars.BACKUP_PREFIX }}
+        run: npm run backup

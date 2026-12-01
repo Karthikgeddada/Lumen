@@ -6,6 +6,7 @@ import { processDocument } from './services/processing';
 import { runExtraction } from './services/extract';
 import { draftQuestionnaire } from './services/questionnaire';
 import { dueReports, runReport } from './services/analytics';
+import { purgeSoftDeletedDocuments } from './services/maintenance';
 
 // Background worker: polls the Postgres job queue and runs document
 // processing, extraction runs, questionnaire drafting and scheduled reports.
@@ -67,6 +68,7 @@ async function main() {
   }
   let lastStaleCheck = Date.now();
   let lastReportCheck = Date.now();
+  let lastPurgeCheck = Date.now();
 
   while (running) {
     try {
@@ -84,6 +86,17 @@ async function main() {
           await runReport(id).catch((e) => logger.error({ err: String(e), id }, 'report failed'));
         }
         lastReportCheck = Date.now();
+      }
+      // Once a day: permanently purge documents soft-deleted more than 30
+      // days ago (object storage + row + cascades). Keeps Neon's free-tier
+      // storage cap honest — see docs/INFRASTRUCTURE.md §6.3.
+      if (Date.now() - lastPurgeCheck > 24 * 60 * 60 * 1000) {
+        const purged = await purgeSoftDeletedDocuments().catch((e) => {
+          logger.error({ err: String(e) }, 'purge sweep failed');
+          return -1;
+        });
+        if (purged >= 0) logger.info({ purged }, 'purge sweep done');
+        lastPurgeCheck = Date.now();
       }
     } catch (err) {
       logger.error({ err: String(err) }, 'worker tick error — backing off');

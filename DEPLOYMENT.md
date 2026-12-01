@@ -47,11 +47,13 @@ Cross-site auth: the frontend (vercel.app) and API (onrender.com) are different 
 
 ## 4. Object storage (needed before real uploads)
 
-Render's disk is ephemeral — uploaded documents must live in S3-compatible storage. Any of these work; the client auto-detects path-style endpoints:
+Render's disk is ephemeral — uploaded documents must live in S3-compatible storage. The recommended setup is **Supabase Storage**, already part of Lumen's two-engine architecture (see [`docs/INFRASTRUCTURE.md`](./docs/INFRASTRUCTURE.md)):
 
-1. **Cloudflare R2** (free tier, 10 GB — recommended starting point): create a bucket, create an API token with Object Read & Write, then set `STORAGE_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `STORAGE_REGION=auto`, `STORAGE_BUCKET=<bucket>`, `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY`.
-2. **AWS S3**: `STORAGE_ENDPOINT=https://s3.<region>.amazonaws.com` (virtual-hosted style auto-detected), `STORAGE_REGION=<region>`, `STORAGE_BUCKET=<bucket>` (keep "Block all public access" ON — the app uses signed URLs, nothing public), plus an access key with full access to the bucket.
+1. **Supabase Storage** (free tier, ~1 GB): in the Supabase dashboard create a **private** bucket (e.g. `lumen-docs`), then Storage → Settings → **S3 access keys** → create a key pair. Set `STORAGE_DRIVER=s3`, `STORAGE_ENDPOINT=https://<project-ref>.supabase.co/storage/v1/s3`, `STORAGE_REGION=<project region, e.g. ap-northeast-2>`, `STORAGE_BUCKET=lumen-docs`, `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY`. Document bytes land in Supabase while all metadata, evidence, and covenants stay in Neon.
+2. **Cloudflare R2** (free tier, 10 GB): create a bucket, create an API token with Object Read & Write, then set the same variables with `STORAGE_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `STORAGE_REGION=auto`.
 3. **Backblaze B2 / MinIO**: set their endpoint + region accordingly (path style).
+
+Until the `STORAGE_*` variables are set the app falls back to db mode (files inside Postgres) — fine for the seeded demo data, not for real volume. The client auto-detects path-style endpoints, and any file previously stored in db mode is served from Postgres and lazily copied to the bucket on first access — switching providers needs no migration job.
 
 Demo documents from the seed dataset need no storage — they carry their content inline in the database.
 

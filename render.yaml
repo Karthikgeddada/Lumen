@@ -1,7 +1,8 @@
 # Render blueprint — free tier: one web service hosting the API and the background worker together.
-# PostgreSQL is external (Neon); set DATABASE_URL + DIRECT_URL as secrets in the dashboard.
-# Only the 5 required vars are listed — FRONTEND_URL / ALLOWED_ORIGINS (after the Vercel
-# deploy), SMTP_* / MAIL_FROM (email) and STORAGE_* (uploads) are added later in the
+# PostgreSQL is external (Neon); document files are external (Supabase Storage, S3-compatible).
+# Set DATABASE_URL + DIRECT_URL + STORAGE_* as secrets in the dashboard — see docs/INFRASTRUCTURE.md.
+# Only required vars are listed — FRONTEND_URL / ALLOWED_ORIGINS (after the Vercel
+# deploy) and SMTP_* / MAIL_FROM (email) are added later in the
 # service's Environment tab; the app degrades gracefully without them.
 # Docs: https://render.com/docs/blueprint-spec
 # Free tier: sleeps after ~15 min idle (cold start ~50s); background jobs pause while asleep.
@@ -34,7 +35,21 @@ services:
         generateValue: true
       # FRONTEND_URL / ALLOWED_ORIGINS: add in the Environment tab after the Vercel deploy (CORS + links)
       # SMTP_* / MAIL_FROM: add when you want real emails — until then, verification codes are logged
-      # STORAGE_*: add before real uploads (Cloudflare R2 / S3) — seeded demo data needs none
+      # Document files → Supabase Storage (S3-compatible; no AWS account).
+      # Until these are set the app stores files in Postgres itself (db mode).
+      # Setup: Supabase dashboard → Storage → new private bucket + S3 access keys.
+      - key: STORAGE_DRIVER
+        value: s3
+      - key: STORAGE_ENDPOINT
+        sync: false # e.g. https://<project-ref>.supabase.co/storage/v1/s3
+      - key: STORAGE_BUCKET
+        sync: false # e.g. lumen-docs
+      - key: STORAGE_REGION
+        sync: false # e.g. ap-northeast-2 (shown in the Supabase project settings)
+      - key: STORAGE_ACCESS_KEY
+        sync: false # Supabase Storage → S3 access keys
+      - key: STORAGE_SECRET_KEY
+        sync: false # Supabase Storage → S3 access keys
       - key: AI_PROVIDER_API_KEY
         sync: false
       - key: AI_BASE_URL

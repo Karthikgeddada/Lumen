@@ -22,9 +22,10 @@ Copy the `.env.example` in each package to `.env` (backend) / `.env.local` (fron
 | `AI_EMBEDDING_BASE_URL` | optional | Defaults to the same `AI_BASE_URL`. Set to `local` to run the embedding model **in-process** via transformers.js — no API or key needed (e.g. with OpenRouter, which has no embeddings endpoint). |
 | `AI_EMBEDDING_MODEL` | recommended | API model (e.g. `text-embedding-3-small`), or with `AI_EMBEDDING_BASE_URL=local`, an open-source model id like `Xenova/all-MiniLM-L6-v2` (384-dim, ONNX). Used to embed chunks for semantic retrieval. |
 | `AI_TIMEOUT_MS` | optional | Abort timeout for every AI provider HTTP call, in milliseconds (default 60000). A hung provider request can never pin a worker. |
-| `STORAGE_ENDPOINT` | yes (prod) | S3-compatible endpoint (AWS S3, Cloudflare R2, Backblaze B2, MinIO…). Render disks are ephemeral, so uploads must live in object storage. |
+| `STORAGE_DRIVER` | optional | `s3` forces the S3-compatible client; `db` stores files inside Postgres. Default: `s3` when the `STORAGE_*` credentials are set, otherwise `db` (zero-config fallback). Production should use `s3` — see [`docs/INFRASTRUCTURE.md`](./docs/INFRASTRUCTURE.md). |
+| `STORAGE_ENDPOINT` | yes (prod) | S3-compatible endpoint — **Supabase Storage** (recommended: `https://<project-ref>.supabase.co/storage/v1/s3`), Cloudflare R2, Backblaze B2, MinIO… Render disks are ephemeral, so uploads must live in object storage. |
 | `STORAGE_REGION` / `STORAGE_BUCKET` | yes (prod) | Bucket region and name for document storage. |
-| `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | yes (prod) | Bucket credentials with put/get/delete on the bucket. |
+| `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | yes (prod) | Bucket credentials with put/get/delete on the bucket. On Supabase: Storage → Settings → S3 access keys. |
 | `MAX_UPLOAD_MB` | optional | Max upload size (default 500). |
 | `LUMEN_PYTHON_BIN` | optional | Interpreter for the in-process Python parsers (`backend/python-pipelines/` — pdfplumber reconstructs PDF financial tables, python-docx true body order, openpyxl values+formulas). Default `python3`; on Render set by render.yaml to the build-time venv (`/opt/py/bin/python`). Unset/unavailable = the worker logs the reason and falls back to its JS parsers. |
 | `LUMEN_PYTHON_PARSERS` | optional | `false` / `0` / `off` disables the in-process Python parsers (JS parsers only). Default: enabled. |
