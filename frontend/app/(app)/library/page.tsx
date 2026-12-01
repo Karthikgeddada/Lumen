@@ -773,8 +773,9 @@ export default function Library() {
                     </Link>
                     {can('EDITOR') && !doc.isDemo ? (
                       <>
-                        {doc.status === 'FAILED' ? (
-                          <button className="btn btn-ghost btn-sm" title="Retry processing"
+                        {doc.status === 'FAILED' || (doc.status === 'PROCESSING' && Date.now() - new Date(doc.uploadedAt).getTime() > 15 * 60 * 1000) ? (
+                          <button className="btn btn-ghost btn-sm"
+                            title={doc.status === 'FAILED' ? 'Retry processing' : 'Processing seems stuck — re-run it now'}
                             onClick={async () => { await api(`/api/workspaces/${wid}/documents/${doc.id}/retry`, { method: 'POST' }); mutate(); }}>
                             <RotateCcw size={13} /> Retry
                           </button>

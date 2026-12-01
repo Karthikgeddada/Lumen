@@ -1010,14 +1010,25 @@ router.delete(
   }),
 );
 
-// Retry failed processing.
+// Retry failed processing — and un-stick documents that have been sitting
+// in PROCESSING far longer than any honest run could take (hung job, worker
+// asleep on a free tier, crashed claim). Without this the only escape was
+// waiting for the stale-claim requeue, which does nothing while the worker
+// itself is down.
+const STUCK_AFTER_MS = 15 * 60 * 1000;
+
 router.post(
   '/:documentId/retry',
   requireAuth,
   asyncH(async (req, res) => {
     const { workspaceId } = await assertDocAccess(req, req.params.documentId, 'EDITOR');
     const doc = await prisma.document.findUnique({ where: { id: req.params.documentId } });
-    if (doc?.isDemo) throw new ApiError(409, 'DEMO_DOCUMENT', 'Demo documents cannot be reprocessed.');
+    if (!doc) throw new ApiError(404, 'NOT_FOUND', 'Document not found.');
+    if (doc.isDemo) throw new ApiError(409, 'DEMO_DOCUMENT', 'Demo documents cannot be reprocessed.');
+    const stuck = doc.status === 'PROCESSING' && Date.now() - doc.updatedAt.getTime() > STUCK_AFTER_MS;
+    if (doc.status !== 'FAILED' && !stuck) {
+      throw new ApiError(409, 'STILL_PROCESSING', 'Processing is still in progress — retry unlocks for failed documents, or ones stuck for 15+ minutes.');
+    }
     if (storageMode() === 's3' && !hasStorage()) throw new ApiError(503, 'STORAGE_UNCONFIGURED', 'S3 storage is selected but not configured. Set the STORAGE_* environment variables, or remove STORAGE_DRIVER to store files in the database.');
     await prisma.document.update({
       where: { id: req.params.documentId },

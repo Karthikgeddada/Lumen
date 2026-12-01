@@ -16,6 +16,22 @@ let running = true;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// A hung job (a Python parse or AI/embedding call without its own timeout,
+// a wedged storage request, …) must not hold its claim forever — otherwise
+// the document sits at “Processing” for hours with no retry and no error.
+// Force-fail after 10 minutes so the normal retry path takes over
+// (attempts + backoff, and the document is marked FAILED when attempts run
+// out). The underlying promise is not cancellable; we only stop waiting on
+// it and release the claim.
+const JOB_TIMEOUT_MS = 10 * 60 * 1000;
+
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 60000)} min`)), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+
 async function runJob(type: string, payload: Record<string, unknown>): Promise<void> {
   switch (type) {
     case 'PROCESS_DOCUMENT':
@@ -41,7 +57,7 @@ async function tick(): Promise<boolean> {
 
   logger.info({ jobId: job.id, type: job.type, attempt: job.attempts + 1 }, 'job started');
   try {
-    await runJob(job.type, (job.payload ?? {}) as Record<string, unknown>);
+    await withTimeout(runJob(job.type, (job.payload ?? {}) as Record<string, unknown>), JOB_TIMEOUT_MS, job.type);
     await completeJob(job.id);
     logger.info({ jobId: job.id }, 'job done');
   } catch (err) {
