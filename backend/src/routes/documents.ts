@@ -8,7 +8,7 @@ import { config, hasStorage } from '../config';
 import { ApiError, asyncH } from '../middleware/error';
 import { requireAuth, requireWorkspace, assertDocAccess } from '../middleware/auth';
 import { audit, paginate, pageMeta } from '../utils';
-import { assertStorageQuota, putObject, presignedDownloadUrl, storageKey, storageMode, dbGetObject, verifyFileToken } from '../services/storage';
+import { assertStorageQuota, workspaceHasStorage, putObject, presignedDownloadUrl, storageKey, storageMode, dbGetObject, verifyFileToken } from '../services/storage';
 import { enqueue } from '../services/queue';
 import { purgeOneDocument } from '../services/maintenance';
 import { SUPPORTED_EXTENSIONS, extOf } from '../services/parsers';
@@ -47,14 +47,26 @@ router.post(
     const rejected: { file: string; reason: string }[] = [];
     const superseded: { file: string; replaced: string }[] = [];
 
-    // Aggregate quota check for the whole request — nothing is stored if the
-    // workspace is already over its cap.
-    await assertStorageQuota(req.ws!.id, files.reduce((sum, f) => sum + f.size, 0));
+    // Quota: a workspace already over its cap rejects everything up front —
+    // there is literally no room. Otherwise files are admitted ONE BY ONE as
+    // they fit, so an upload near the limit keeps everything that still
+    // fits immediately, and only the overflow is skipped with an explicit
+    // “storage is full” reason (previously one aggregate check failed the
+    // whole batch). The per-file reads see the increments from earlier
+    // files in this same request, so the accounting stays exact.
+    const quotaMb = Math.round(config.storage.maxWorkspaceBytes / 1024 / 1024);
+    if (!(await workspaceHasStorage(req.ws!.id, 0))) {
+      throw new ApiError(413, 'QUOTA_EXCEEDED', `Storage is full — this workspace has reached its ${quotaMb} MB limit. Delete documents (check the Trash) or raise MAX_WORKSPACE_STORAGE_MB.`);
+    }
 
     for (const file of files) {
       const ext = extOf(file.originalname);
       if (!SUPPORTED_EXTENSIONS.includes(ext)) {
         rejected.push({ file: file.originalname, reason: `Unsupported format .${ext}. Supported: PDF, DOC, DOCX, XLS, XLSX, CSV, TXT.` });
+        continue;
+      }
+      if (!(await workspaceHasStorage(req.ws!.id, file.size))) {
+        rejected.push({ file: file.originalname, reason: `Storage is full — the ${quotaMb} MB workspace limit would be exceeded. Delete documents (check the Trash) to free space.` });
         continue;
       }
 
@@ -145,7 +157,9 @@ router.post(
       created.push(await prisma.document.findUnique({ where: { id: doc.id } }));
     }
 
-    if (!created.length) throw new ApiError(400, 'ALL_REJECTED', 'None of the files could be accepted.', { rejected });
+    // Even an all-rejected request answers 201 with the per-file reasons —
+    // the modal shows exactly WHY each file was skipped instead of a generic
+    // failure, and a partially-full upload still lands what fit.
     res.status(201).json({ documents: created, rejected, superseded });
   }),
 );

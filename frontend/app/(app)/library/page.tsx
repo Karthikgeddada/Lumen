@@ -1181,9 +1181,15 @@ function UploadModal({ open, onClose, workspaceId, collections, defaultCollectio
       <ErrorBanner message={error} />
       {result ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="badge badge-success" style={{ alignSelf: 'flex-start' }}>
-            {result.documents.length} uploaded — processing started
-          </div>
+          {result.documents.length ? (
+            <div className="badge badge-success" style={{ alignSelf: 'flex-start' }}>
+              {result.documents.length} uploaded — processing started
+            </div>
+          ) : (
+            <div className="badge badge-warning" style={{ alignSelf: 'flex-start' }}>
+              Nothing was uploaded — see the skipped files below
+            </div>
+          )}
           {result.rejected.length ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start' }}>
               <div className="badge badge-warning">
