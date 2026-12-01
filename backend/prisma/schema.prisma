@@ -312,6 +312,13 @@ model Document {
   intakeBatchId String?
   intakePath     String?
   intakeBatch    IntakeBatch? @relation(fields: [intakeBatchId], references: [id])
+  // Versioning: a same-named upload into the same folder supersedes the old
+  // row — it points at its replacement here, keeps its entityId and analysis
+  // for history, and is excluded from Data Room lists while superseded.
+  // “Make current” re-points the chain the other way.
+  supersededById String?
+  supersededBy   Document?   @relation("DocumentSupersedes", fields: [supersededById], references: [id], onDelete: SetNull)
+  supersedes     Document[]  @relation("DocumentSupersedes")
 
   workspace  Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   collection Collection?       @relation(fields: [collectionId], references: [id])
@@ -332,6 +339,7 @@ model Document {
   @@index([workspaceId, name])
   @@index([workspaceId, contentHash])
   @@index([intakeBatchId])
+  @@index([supersededById])
 }
 
 // A folder import: files staged from one directory pick, held out of the

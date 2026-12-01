@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { createHash } from 'crypto';
+import { Prisma } from '@prisma/client';
 import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../prisma';
@@ -9,7 +10,9 @@ import { requireAuth, requireWorkspace, assertDocAccess } from '../middleware/au
 import { audit, paginate, pageMeta } from '../utils';
 import { assertStorageQuota, putObject, presignedDownloadUrl, storageKey, storageMode, dbGetObject, verifyFileToken } from '../services/storage';
 import { enqueue } from '../services/queue';
+import { purgeOneDocument } from '../services/maintenance';
 import { SUPPORTED_EXTENSIONS, extOf } from '../services/parsers';
+import { embed, hasAI } from '../services/ai';
 
 const router = Router({ mergeParams: true }); // inherit :workspaceId from the app.use mount — routers do not merge parent params by default
 
@@ -42,6 +45,7 @@ router.post(
 
     const created = [];
     const rejected: { file: string; reason: string }[] = [];
+    const superseded: { file: string; replaced: string }[] = [];
 
     // Aggregate quota check for the whole request — nothing is stored if the
     // workspace is already over its cap.
@@ -104,6 +108,29 @@ router.post(
           data: { storageUsedBytes: { increment: file.size } },
         }),
       ]);
+      // Versioning: a same-named live document in the same folder is
+      // superseded — the old row retires into this doc's version history
+      // (folder slot freed, entityId carried over) instead of two
+      // “Q3 financials.pdf” living side by side. Chain + history stay
+      // reachable from the document detail page.
+      const prior = await prisma.document.findFirst({
+        where: {
+          workspaceId: req.ws!.id,
+          name: { equals: file.originalname, mode: 'insensitive' },
+          collectionId,
+          deletedAt: null,
+          supersededById: null,
+          id: { not: doc.id },
+        },
+        select: { id: true, entityId: true },
+      });
+      if (prior) {
+        await prisma.$transaction([
+          prisma.document.update({ where: { id: prior.id }, data: { supersededById: doc.id, collectionId: null } }),
+          ...(prior.entityId ? [prisma.document.update({ where: { id: doc.id }, data: { entityId: prior.entityId } })] : []),
+        ]);
+        superseded.push({ file: file.originalname, replaced: prior.id });
+      }
       await enqueue('PROCESS_DOCUMENT', { documentId: doc.id });
       await audit({
         workspaceId: req.ws!.id,
@@ -119,7 +146,7 @@ router.post(
     }
 
     if (!created.length) throw new ApiError(400, 'ALL_REJECTED', 'None of the files could be accepted.', { rejected });
-    res.status(201).json({ documents: created, rejected });
+    res.status(201).json({ documents: created, rejected, superseded });
   }),
 );
 
@@ -498,6 +525,206 @@ router.delete(
 );
 
 // Library listing with search / filter / sort / pagination.
+// ── Trash ─────────────────────────────────────────────────────────
+// Soft-deleted documents used to vanish from the UI forever — only the
+// 30-day maintenance purge ever touched them. These routes power the Trash
+// view: list, restore, and delete-forever (the same purge the sweep runs).
+// Declared BEFORE the '/:documentId' routes so the literal path wins.
+
+router.get(
+  '/trash',
+  requireAuth,
+  requireWorkspace('VIEWER'),
+  asyncH(async (req, res) => {
+    const { skip, take, page, limit } = paginate(req.query as Record<string, unknown>);
+    const q = (req.query.q as string | undefined)?.trim();
+    const where = {
+      workspaceId: req.ws!.id,
+      deletedAt: { not: null },
+      ...(q ? { name: { contains: q, mode: 'insensitive' as const } } : {}),
+    };
+    const [total, documents] = await Promise.all([
+      prisma.document.count({ where }),
+      prisma.document.findMany({
+        where,
+        orderBy: { deletedAt: 'desc' },
+        skip,
+        take,
+        select: {
+          id: true, name: true, fileType: true, sizeBytes: true, status: true, isDemo: true,
+          source: true, uploadedAt: true, deletedAt: true,
+          collection: { select: { id: true, name: true } },
+          entity: { select: { id: true, name: true } },
+        },
+      }),
+    ]);
+    res.json({ documents, meta: pageMeta(total, page, limit) });
+  }),
+);
+
+router.post(
+  '/trash/:documentId/restore',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const doc = await prisma.document.findFirst({
+      where: { id: req.params.documentId, workspaceId: req.ws!.id, deletedAt: { not: null } },
+      select: { id: true, name: true, sizeBytes: true, collectionId: true },
+    });
+    if (!doc) throw new ApiError(404, 'NOT_FOUND', 'This document is not in the trash.');
+
+    // Restoring re-counts the file's bytes against the quota — the soft
+    // delete freed them, so a near-full workspace may legitimately refuse.
+    await assertStorageQuota(req.ws!.id, Number(doc.sizeBytes));
+
+    // The folder it lived in may itself have been soft-deleted meanwhile —
+    // restore to the workspace root instead of failing the restore.
+    const folderAlive = doc.collectionId
+      ? await prisma.collection.findFirst({
+          where: { id: doc.collectionId, workspaceId: req.ws!.id, deletedAt: null },
+          select: { id: true },
+        })
+      : null;
+
+    await prisma.$transaction([
+      prisma.document.update({
+        where: { id: doc.id },
+        data: { deletedAt: null, ...(doc.collectionId && !folderAlive ? { collectionId: null } : {}) },
+      }),
+      prisma.workspace.update({
+        where: { id: req.ws!.id },
+        data: { storageUsedBytes: { increment: doc.sizeBytes } },
+      }),
+    ]);
+    await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'document.restored', targetType: 'document', targetId: doc.id, ip: req.ip });
+    res.json({ ok: true });
+  }),
+);
+
+router.post(
+  '/trash/:documentId/purge',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const doc = await prisma.document.findFirst({
+      where: { id: req.params.documentId, workspaceId: req.ws!.id, deletedAt: { not: null } },
+      select: { id: true, storageKey: true },
+    });
+    if (!doc) throw new ApiError(404, 'NOT_FOUND', 'This document is not in the trash.');
+    const purged = await purgeOneDocument(doc.id, doc.storageKey);
+    if (!purged) throw new ApiError(500, 'PURGE_FAILED', 'Could not delete this document permanently — try again.');
+    await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'document.purged', targetType: 'document', targetId: doc.id, ip: req.ip });
+    res.json({ ok: true });
+  }),
+);
+
+// ── Bulk actions ──────────────────────────────────────────────────────
+// Every Data Room action used to be per-row — re-filing 200 documents
+// meant 200 clicks. These operate on a batch of ids, always re-scoped to
+// the workspace, skipping demo docs and unconfirmed (STAGED) imports, and
+// the delete keeps the quota math exact with one decrement for the batch.
+
+// Supersede pre-check — the upload modal asks, before uploading, which of
+// the chosen files would replace a same-named live document in the
+// destination folder, so the user sees “Replaces existing” per file before
+// committing instead of discovering it afterwards.
+router.post(
+  '/supersede-check',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const body = z
+      .object({ names: z.array(z.string().trim().min(1).max(200)).min(1).max(20), collectionId: z.string().nullable() })
+      .parse(req.body);
+    const rows = await prisma.document.findMany({
+      where: {
+        workspaceId: req.ws!.id,
+        name: { in: body.names, mode: 'insensitive' },
+        collectionId: body.collectionId,
+        deletedAt: null,
+        supersededById: null,
+      },
+      select: { id: true, name: true, uploadedAt: true },
+    });
+    const supersede: Record<string, { id: string; uploadedAt: string }> = {};
+    for (const r of rows) supersede[r.name.toLowerCase()] = { id: r.id, uploadedAt: r.uploadedAt.toISOString() };
+    res.json({ supersede });
+  }),
+);
+
+router.post(
+  '/bulk-delete',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const body = z.object({ documentIds: z.array(z.string()).min(1).max(200) }).parse(req.body);
+    const docs = await prisma.document.findMany({
+      where: { id: { in: body.documentIds }, workspaceId: req.ws!.id, deletedAt: null, isDemo: false, status: { not: 'STAGED' } },
+      select: { id: true, sizeBytes: true },
+    });
+    if (!docs.length) throw new ApiError(404, 'NOT_FOUND', 'No deletable documents in this selection.');
+    const totalBytes = docs.reduce((n, d) => n + Number(d.sizeBytes), 0);
+    await prisma.$transaction([
+      prisma.document.updateMany({
+        where: { id: { in: docs.map((d) => d.id) }, workspaceId: req.ws!.id, deletedAt: null },
+        data: { deletedAt: new Date() },
+      }),
+      prisma.workspace.update({
+        where: { id: req.ws!.id },
+        data: { storageUsedBytes: { decrement: totalBytes } },
+      }),
+    ]);
+    await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'document.bulk_deleted', targetType: 'workspace', targetId: req.ws!.id, meta: { count: docs.length }, ip: req.ip });
+    res.json({ deleted: docs.length });
+  }),
+);
+
+router.post(
+  '/bulk-move',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const body = z
+      .object({ documentIds: z.array(z.string()).min(1).max(200), collectionId: z.string().nullable() })
+      .parse(req.body);
+    if (body.collectionId) {
+      const col = await prisma.collection.findFirst({
+        where: { id: body.collectionId, workspaceId: req.ws!.id, deletedAt: null },
+      });
+      if (!col) throw new ApiError(404, 'NOT_FOUND', 'Folder not found.');
+    }
+    const moved = await prisma.document.updateMany({
+      where: { id: { in: body.documentIds }, workspaceId: req.ws!.id, deletedAt: null, isDemo: false, status: { not: 'STAGED' } },
+      data: { collectionId: body.collectionId },
+    });
+    await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'document.bulk_moved', targetType: 'workspace', targetId: req.ws!.id, meta: { count: moved.count, collectionId: body.collectionId }, ip: req.ip });
+    res.json({ moved: moved.count });
+  }),
+);
+
+router.post(
+  '/bulk-tag',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const body = z
+      .object({ documentIds: z.array(z.string()).min(1).max(200), entityId: z.string().nullable() })
+      .parse(req.body);
+    if (body.entityId) {
+      const entity = await prisma.entity.findFirst({
+        where: { id: body.entityId, workspaceId: req.ws!.id },
+      });
+      if (!entity) throw new ApiError(404, 'NOT_FOUND', 'Company not found.');
+    }
+    const tagged = await prisma.document.updateMany({
+      where: { id: { in: body.documentIds }, workspaceId: req.ws!.id, deletedAt: null, isDemo: false, status: { not: 'STAGED' } },
+      data: { entityId: body.entityId },
+    });
+    await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'document.bulk_tagged', targetType: 'workspace', targetId: req.ws!.id, meta: { count: tagged.count, entityId: body.entityId }, ip: req.ip });
+    res.json({ tagged: tagged.count });
+  }),
+);
+
 router.get(
   '/',
   requireAuth,
@@ -512,10 +739,17 @@ router.get(
     const status = req.query.status as string | undefined;
     const sort = (req.query.sort as 'name' | 'uploadedAt' | 'sizeBytes' | undefined) ?? 'uploadedAt';
     const order = (req.query.order as 'asc' | 'desc' | undefined) ?? 'desc';
+    // semantic=1 turns the name-only filter into a hybrid search: name
+    // matches PLUS pgvector semantic hits over document content (the same
+    // HNSW cosine index RAG uses), ranked together.
+    const semantic = req.query.semantic === '1' || req.query.semantic === 'true';
 
     const where = {
       workspaceId: req.ws!.id,
       deletedAt: null,
+      // Superseded rows are retired versions — hidden from the Data Room
+      // (their replacement is the visible row); they stay in history.
+      supersededById: null,
       ...(q ? { name: { contains: q, mode: 'insensitive' as const } } : {}),
       ...(collectionId ? { collectionId } : {}),
       ...(entityIdRaw ? { entityId: entityIdRaw === 'none' ? null : entityIdRaw } : {}),
@@ -523,6 +757,93 @@ router.get(
       // the Data Room until the batch is confirmed or cancelled.
       ...(status ? { status: status as never } : { status: { not: 'STAGED' as const } }),
     };
+
+    // The same filters WITHOUT the name clause — used by the semantic path
+    // to fetch full rows for the merged result set (ranking, not filtering,
+    // decides the order there).
+    const filterWhere = {
+      workspaceId: req.ws!.id,
+      deletedAt: null,
+      supersededById: null,
+      ...(collectionId ? { collectionId } : {}),
+      ...(entityIdRaw ? { entityId: entityIdRaw === 'none' ? null : entityIdRaw } : {}),
+      ...(status ? { status: status as never } : { status: { not: 'STAGED' as const } }),
+    };
+
+    if (q && semantic) {
+      let qEmb: number[] | null = null;
+      if (hasAI()) {
+        try {
+          [qEmb] = await embed([q]);
+        } catch {
+          qEmb = null; // provider down / embeddings not configured → keyword path
+        }
+      }
+      if (qEmb) {
+        const vec = `[${qEmb.join(',')}]`;
+        // Best matching chunk per document, straight from the HNSW index —
+        // DISTINCT ON keeps each doc's top chunk, the outer ORDER BY ranks.
+        let semRows: { did: string; snippet: string; page: number | null; score: number }[] = [];
+        try {
+          semRows = await prisma.$queryRaw<{ did: string; snippet: string; page: number | null; score: number }[]>(Prisma.sql`
+            SELECT * FROM (
+              SELECT DISTINCT ON (c."documentId")
+                     c."documentId" AS did, c.text AS snippet, c.page,
+                     1 - (c.emb <=> ${vec}::vector) AS score
+              FROM "DocumentChunk" c
+              JOIN "Document" d ON d.id = c."documentId"
+              WHERE d."workspaceId" = ${req.ws!.id}
+                AND d."deletedAt" IS NULL AND d."supersededById" IS NULL
+                AND d.status = 'COMPLETED' AND c.emb IS NOT NULL
+                ${collectionId ? Prisma.sql`AND d."collectionId" = ${collectionId}` : Prisma.empty}
+                ${entityIdRaw === 'none' ? Prisma.sql`AND d."entityId" IS NULL` : entityIdRaw ? Prisma.sql`AND d."entityId" = ${entityIdRaw}` : Prisma.empty}
+              ORDER BY c."documentId", c.emb <=> ${vec}::vector
+            ) t ORDER BY score DESC LIMIT 100
+          `);
+        } catch {
+          semRows = []; // pgvector unavailable in this deployment → keyword path
+        }
+
+        const nameMatches = await prisma.document.findMany({
+          where: { ...filterWhere, name: { contains: q, mode: 'insensitive' as const } },
+          select: { id: true },
+          take: 200,
+        });
+        const semMap = new Map(semRows.map((r) => [r.did, r]));
+        const ids = [...new Set([...nameMatches.map((d) => d.id), ...semMap.keys()])];
+        if (!ids.length) {
+          return res.json({ documents: [], meta: pageMeta(0, page, limit), semantic: true });
+        }
+        const rows = await prisma.document.findMany({
+          where: { ...filterWhere, id: { in: ids } },
+          select: {
+            id: true, name: true, fileType: true, sizeBytes: true, pageCount: true,
+            status: true, error: true, isDemo: true, uploadedAt: true, updatedAt: true, processedAt: true,
+            source: true, emailFrom: true, emailSubject: true, assignmentStatus: true,
+            collection: { select: { id: true, name: true } },
+            entity: { select: { id: true, name: true } },
+            owner: { select: { id: true, firstName: true, lastName: true } },
+            _count: { select: { supersedes: true } },
+          },
+        });
+        // Rank: name matches first (score 1), semantic hits by cosine after.
+        const rank = new Map<string, number>();
+        for (const d of nameMatches) rank.set(d.id, 1);
+        for (const [did, r] of semMap) rank.set(did, Math.max(rank.get(did) ?? 0, Number(r.score)));
+        rows.sort((a, b) => (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0));
+        const paged = rows.slice(skip, skip + take);
+        return res.json({
+          documents: paged.map((d) => ({
+            ...d,
+            semanticScore: rank.get(d.id) ?? null,
+            snippet: semMap.get(d.id)?.snippet ?? null,
+            snippetPage: semMap.get(d.id)?.page ?? null,
+          })),
+          meta: pageMeta(rows.length, page, limit),
+          semantic: true,
+        });
+      }
+    }
 
     const [total, documents] = await Promise.all([
       prisma.document.count({ where }),
@@ -538,6 +859,7 @@ router.get(
           collection: { select: { id: true, name: true } },
           entity: { select: { id: true, name: true } },
           owner: { select: { id: true, firstName: true, lastName: true } },
+          _count: { select: { supersedes: true } },
         },
       }),
     ]);
@@ -563,7 +885,70 @@ router.get(
       },
     });
     if (!doc) throw new ApiError(404, 'NOT_FOUND', 'Document not found.');
-    res.json({ document: doc });
+
+    // Version history: walk the supersede chain backwards from this doc —
+    // each retired predecessor, newest first. Chains are short (usually 1–2).
+    const versions: { id: string; name: string; uploadedAt: Date; sizeBytes: bigint }[] = [];
+    let versionCursor = doc.supersededById;
+    const seenVersions = new Set<string>([doc.id]);
+    while (versionCursor) {
+      if (seenVersions.has(versionCursor)) break; // belt-and-braces cycle guard
+      seenVersions.add(versionCursor);
+      const v = await prisma.document.findUnique({
+        where: { id: versionCursor },
+        select: { id: true, name: true, uploadedAt: true, sizeBytes: true, supersededById: true },
+      });
+      if (!v) break;
+      versions.push({ id: v.id, name: v.name, uploadedAt: v.uploadedAt, sizeBytes: v.sizeBytes });
+      versionCursor = v.supersededById;
+    }
+
+    res.json({ document: doc, versions });
+  }),
+);
+
+// Make current — an old version returns to the top of its chain: it takes
+// over the current head's folder slot, and the head retires into history.
+// Intermediate chain members keep pointing up the chain, so every older
+// version is still reachable from the detail page.
+router.post(
+  '/:documentId/make-current',
+  requireAuth,
+  asyncH(async (req, res) => {
+    const { workspaceId } = await assertDocAccess(req, req.params.documentId, 'EDITOR');
+    const start = await prisma.document.findFirst({
+      where: { id: req.params.documentId, workspaceId, deletedAt: null, supersededById: { not: null } },
+      select: { id: true, supersededById: true },
+    });
+    if (!start) throw new ApiError(400, 'ALREADY_CURRENT', 'This document is already the current version.');
+
+    // Walk to the head of the chain (the current version).
+    const seen = new Set<string>([start.id]);
+    let headId = start.id;
+    let headCollectionId: string | null = null;
+    let cursor: string | null = start.supersededById;
+    while (cursor) {
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
+      const row = await prisma.document.findUnique({
+        where: { id: cursor },
+        select: { id: true, supersededById: true, collectionId: true },
+      });
+      if (!row) break;
+      headId = row.id;
+      headCollectionId = row.collectionId;
+      cursor = row.supersededById;
+    }
+    if (headId === start.id) throw new ApiError(400, 'CHAIN_BROKEN', 'This document’s version chain is broken — contact support.');
+
+    // Swap: `start` becomes current and takes the head's folder; the head
+    // retires pointing at `start`.
+    await prisma.$transaction([
+      prisma.document.update({ where: { id: headId }, data: { supersededById: start.id, collectionId: null } }),
+      prisma.document.update({ where: { id: start.id }, data: { supersededById: null, collectionId: headCollectionId } }),
+    ]);
+    await audit({ workspaceId, actorId: req.auth!.userId, action: 'document.make_current', targetType: 'document', targetId: start.id, meta: { from: headId }, ip: req.ip });
+    res.json({ ok: true });
   }),
 );
 

@@ -22,7 +22,7 @@ router.get(
   asyncH(async (req, res) => {
     const wid = req.ws!.id;
 
-    const [entities, folders, unassignedCount, needsConfirmationCount] = await Promise.all([
+    const [entities, folders, unassignedCount, needsConfirmationCount, trashCount] = await Promise.all([
       // Companies with subsidiaries + latest quarterly package status.
       prisma.entity.findMany({
         where: { workspaceId: wid },
@@ -30,7 +30,7 @@ router.get(
         take: MAX_ENTITIES,
         select: {
           id: true, name: true, parentId: true, createdAt: true,
-          _count: { select: { documents: { where: { deletedAt: null } } } },
+          _count: { select: { documents: { where: { deletedAt: null, supersededById: null } } } },
         },
       }),
       // All live folders (collections) with counts; entity scoping drives the tree.
@@ -39,16 +39,20 @@ router.get(
         orderBy: { name: 'asc' },
         select: {
           id: true, name: true, parentId: true, entityId: true, kind: true, periodKey: true, createdAt: true,
-          _count: { select: { documents: { where: { deletedAt: null } } } },
+          _count: { select: { documents: { where: { deletedAt: null, supersededById: null } } } },
         },
       }),
       // Unassigned inbox: documents with no company and no folder.
       prisma.document.count({
-        where: { workspaceId: wid, deletedAt: null, entityId: null, collectionId: null, status: { not: 'STAGED' } },
+        where: { workspaceId: wid, deletedAt: null, supersededById: null, entityId: null, collectionId: null, status: { not: 'STAGED' } },
       }),
       // Emailed documents still waiting for a confirm / dismiss decision.
       prisma.document.count({
-        where: { workspaceId: wid, deletedAt: null, entityId: null, assignmentStatus: 'NEEDS_CONFIRMATION' },
+        where: { workspaceId: wid, deletedAt: null, supersededById: null, entityId: null, assignmentStatus: 'NEEDS_CONFIRMATION' },
+      }),
+      // Trash — soft-deleted documents (restorable for 30 days).
+      prisma.document.count({
+        where: { workspaceId: wid, deletedAt: { not: null } },
       }),
     ]);
 
@@ -96,6 +100,7 @@ router.get(
         documentCount: f._count.documents,
       })),
       unassigned: { total: unassignedCount, needsConfirmation: needsConfirmationCount },
+      trash: trashCount,
     });
   }),
 );

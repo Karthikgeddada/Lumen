@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
-import { Upload, FileText, Plus, X, FolderOpen, Trash2, RotateCcw, Mail, Copy, Check, Building2, Inbox, LayoutGrid } from 'lucide-react';
+import { Upload, FileText, Plus, X, FolderOpen, Trash2, RotateCcw, Mail, Copy, Check, Building2, Inbox, LayoutGrid, Sparkles } from 'lucide-react';
 import { api, qs } from '../../../lib/api';
 import { useWorkspace } from '../../../lib/workspace';
 import {
@@ -19,15 +19,26 @@ interface Doc {
   collection: { id: string; name: string } | null;
   entity: { id: string; name: string } | null;
   owner: { firstName: string; lastName: string } | null;
+  _count?: { supersedes: number };
+  // Present only on semantic search results — best-matching chunk + score.
+  semanticScore?: number | null;
+  snippet?: string | null;
+  snippetPage?: number | null;
 }
 
 interface Collection { id: string; name: string; description: string | null; parentId: string | null; entityId?: string | null; kind?: string; periodKey?: string | null; _count: { documents: number } }
+interface TrashDoc {
+  id: string; name: string; sizeBytes: number; isDemo: boolean; source: string;
+  uploadedAt: string; deletedAt: string;
+  collection: { id: string; name: string } | null;
+  entity: { id: string; name: string } | null;
+}
 interface TreeFolder { id: string; name: string; parentId: string | null; entityId: string | null; kind: string; periodKey: string | null; documentCount: number }
 interface TreeEntity { id: string; name: string; parentId: string | null; documentCount: number; package: { period: string; expected: number; received: number } | null }
-interface TreeData { entities: TreeEntity[]; folders: TreeFolder[]; unassigned: { total: number; needsConfirmation: number } }
+interface TreeData { entities: TreeEntity[]; folders: TreeFolder[]; unassigned: { total: number; needsConfirmation: number }; trash: number }
 
 // What the right-hand column shows, driven by the tree on the left.
-type Selection = { kind: 'all' } | { kind: 'unassigned' } | { kind: 'entity'; entityId: string } | { kind: 'folder'; collectionId: string };
+type Selection = { kind: 'all' } | { kind: 'unassigned' } | { kind: 'entity'; entityId: string } | { kind: 'folder'; collectionId: string } | { kind: 'trash' };
 
 function folderPath(cols: Collection[], id: string | null): string {
   if (!id) return '';
@@ -74,6 +85,25 @@ function suggestEntity(doc: Doc, entities: TreeEntity[]): TreeEntity | null {
 
 const ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt';
 
+// Rows per page in the documents table. The backend caps `limit` at 100.
+const PAGE_SIZE = 50;
+
+// Compact page-number window for the pager: always the first and last page,
+// the current page ±1, and ellipses where numbers skip.
+function pageWindow(cur: number, pages: number): (number | '…')[] {
+  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
+  const set = new Set([1, pages, cur - 1, cur, cur + 1]);
+  const nums = [...set].filter((n) => n >= 1 && n <= pages).sort((a, b) => a - b);
+  const out: (number | '…')[] = [];
+  let prev = 0;
+  for (const n of nums) {
+    if (n - prev > 1) out.push('…');
+    out.push(n);
+    prev = n;
+  }
+  return out;
+}
+
 export default function Library() {
   const router = useRouter();
   const params = useSearchParams();
@@ -81,8 +111,23 @@ export default function Library() {
   const wid = workspace?.workspace.id;
 
   const [q, setQ] = useState('');
+  // Semantic search: passes semantic=1 to the list endpoint — the backend
+  // embeds the query and merges pgvector content hits with name matches.
+  const [semantic, setSemantic] = useState(false);
   const [status, setStatus] = useState('');
   const [sort, setSort] = useState('uploadedAt');
+  // Pagination — the table used to show page 1 only; now paged via the
+  // backend's existing ?page&limit params, with a pager under the table.
+  const [page, setPage] = useState(1);
+  // Bulk-selection ids — deliberately kept across pages, so a whole
+  // workspace can be selected for one move / tag / delete operation.
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  // Drag & drop — the hovered tree target ("folder:<id>" / "entity:<id>"),
+  // an overlay while OS files are dragged over the page, and the files a
+  // page-level drop hands to the UploadModal.
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [fileDrag, setFileDrag] = useState(false);
+  const [droppedFiles, setDroppedFiles] = useState<File[]>([]);
 
   // Data Room selection — what the right-hand column shows.
   const [sel, setSel] = useState<Selection>({ kind: 'all' });
@@ -105,11 +150,62 @@ export default function Library() {
   const selEntity = sel.kind === 'entity' ? sel.entityId : '';
   const selFolder = sel.kind === 'folder' ? sel.collectionId : '';
   const entityIdParam = sel.kind === 'unassigned' ? 'none' : selEntity;
-  const key = wid ? `/api/workspaces/${wid}/documents${qs({ q, collectionId: selFolder, entityId: entityIdParam, status, sort })}` : null;
+  const isTrash = sel.kind === 'trash';
+  const key = wid && !isTrash ? `/api/workspaces/${wid}/documents${qs({ q, collectionId: selFolder, entityId: entityIdParam, status, sort, page, limit: PAGE_SIZE, ...(semantic && q ? { semantic: 1 } : {}) })}` : null;
 
   const { data, isLoading, mutate, error } = useSWR(key, (k: string) => api<{ documents: Doc[]; meta: { total: number; page: number; pages: number } }>(k), {
     refreshInterval: 8000,
   });
+  // Any filter/scope/sort change restarts at page 1, and a result set that
+  // shrank (deletes, filters) clamps the current page so the pager can never
+  // point past the last page.
+  const pages = data?.meta.pages ?? 1;
+  const curPage = Math.min(page, pages);
+  useEffect(() => { setPage(1); }, [q, status, sort, sel, semantic]);
+  // Changing scope or search invalidates the selection — the ids may no
+  // longer be visible or in the same scope, so a stale bulk delete is not
+  // possible.
+  useEffect(() => { setChecked(new Set()); }, [sel, q]);
+  // Trash — soft-deleted documents, restorable for 30 days (the worker's
+  // maintenance sweep purges them after that).
+  const trashKey = wid && isTrash ? `/api/workspaces/${wid}/documents/trash${qs({ q, page, limit: PAGE_SIZE })}` : null;
+  const { data: trashData, isLoading: trashLoading, mutate: mutateTrash } = useSWR(
+    trashKey,
+    (k: string) => api<{ documents: TrashDoc[]; meta: { total: number; page: number; pages: number } }>(k),
+    { refreshInterval: 8000 },
+  );
+  const trashPages = trashData?.meta.pages ?? 1;
+  const trashPage = Math.min(page, trashPages);
+  const pageIds = data?.documents.map((d) => d.id) ?? [];
+  const allChecked = pageIds.length > 0 && pageIds.every((id) => checked.has(id));
+
+  // Tree drop targets: dragging a document row onto a folder moves it
+  // there; onto a company tags it to that company (the tree is the natural
+  // map for both filing operations).
+  function dropProps(kind: 'folder' | 'entity', id: string) {
+    return {
+      onDragOver: (e: DragEvent<HTMLElement>) => { e.preventDefault(); setDropTarget(`${kind}:${id}`); },
+      onDragLeave: () => setDropTarget(null),
+      onDrop: (e: DragEvent<HTMLElement>) => {
+        e.preventDefault(); setDropTarget(null);
+        const docId = e.dataTransfer.getData('text/plain');
+        if (!docId) return;
+        void (async () => {
+          try {
+            if (kind === 'folder') {
+              await api(`/api/workspaces/${wid}/documents/${docId}`, { method: 'PATCH', body: { collectionId: id } });
+            } else {
+              await api(`/api/workspaces/${wid}/borrowers/tag-document`, { method: 'POST', body: { documentId: docId, entityId: id } });
+            }
+            mutate(); refetchColls(); refetchTree();
+          } catch (err) {
+            window.alert(err instanceof Error ? err.message : 'Could not move the document.');
+          }
+        })();
+      },
+    };
+  }
+  const isDropTarget = (key: string) => dropTarget === key;
   const { data: collData, mutate: refetchColls } = useSWR(
     wid ? `/api/workspaces/${wid}/collections` : null,
     (k: string) => api<{ collections: Collection[] }>(k),
@@ -147,12 +243,46 @@ export default function Library() {
   };
 
   return (
-    <main className="content">
+    <main
+      className="content"
+      // Dropping OS FILES anywhere on the page opens the upload modal with
+      // the files pre-seeded (row drags carry text/plain, not Files, so
+      // they never trigger the overlay).
+      onDragEnter={(e) => { if (Array.from(e.dataTransfer.types).includes('Files')) { e.preventDefault(); setFileDrag(true); } }}
+      onDragOver={(e) => { if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault(); }}
+      onDragLeave={(e) => { if (!e.relatedTarget) setFileDrag(false); }}
+      onDrop={(e) => {
+        if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+        e.preventDefault(); setFileDrag(false);
+        const files = Array.from(e.dataTransfer.files).filter((f) => {
+          const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
+          return ACCEPT.split(',').includes(`.${ext}`);
+        });
+        if (!files.length) return;
+        setDroppedFiles(files.slice(0, 20));
+        setUploadOpen(true);
+      }}
+    >
+      {fileDrag ? (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 100, background: 'rgba(13,23,38,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div className="card" style={{ padding: '28px 36px', textAlign: 'center', border: '2px dashed var(--accent)' }}>
+            <Upload size={26} color="var(--accent)" style={{ marginBottom: 8 }} />
+            <div style={{ fontWeight: 600, fontSize: 15 }}>Drop files to upload</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4 }}>
+              {sel.kind === 'folder'
+                ? 'They will be offered the selected folder for filing'
+                : 'You can pick their folder and company during upload'}
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div className="page-head">
         <div>
           <div className="page-title">Data Room</div>
           <div className="page-desc">
-            {sel.kind === 'unassigned'
+            {sel.kind === 'trash'
+              ? 'Deleted documents — kept for 30 days, then permanently removed'
+              : sel.kind === 'unassigned'
               ? `Unassigned documents${treeData && treeData.unassigned.needsConfirmation > 0 ? ` — ${treeData.unassigned.needsConfirmation} need confirmation` : ' — tag them to a company or file them into a folder'}`
               : selectedEntity
                 ? `${selectedEntity.name} — documents, folders and package status`
@@ -218,13 +348,23 @@ export default function Library() {
               <span style={{ flex: 1 }}>All documents</span>
             </button>
 
+            {/* Trash — soft-deleted documents, restorable for 30 days */}
+            <button onClick={() => setSel(sel.kind === 'trash' ? { kind: 'all' } : { kind: 'trash' })} style={rowStyle(sel.kind === 'trash')}>
+              <Trash2 size={14} color={sel.kind === 'trash' ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
+              <span style={{ flex: 1 }}>Trash</span>
+              {treeData && treeData.trash > 0 ? (
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{treeData.trash}</span>
+              ) : null}
+            </button>
+
             {/* Companies → subsidiaries → folders */}
             {treeLoading && !treeData ? <LoadingBlock label="Loading companies…" /> : null}
             {(treeData?.entities ?? []).filter((e) => !e.parentId).map((co) => (
               <div key={co.id}>
                 <button
                   onClick={() => setSel(sel.kind === 'entity' && sel.entityId === co.id ? { kind: 'all' } : { kind: 'entity', entityId: co.id })}
-                  style={rowStyle(sel.kind === 'entity' && sel.entityId === co.id)}
+                  {...dropProps('entity', co.id)}
+                  style={{ ...rowStyle(sel.kind === 'entity' && sel.entityId === co.id), ...(isDropTarget(`entity:${co.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}
                 >
                   <Building2 size={14} color={sel.kind === 'entity' && sel.entityId === co.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
                   <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{co.name}</span>
@@ -244,7 +384,8 @@ export default function Library() {
                 </button>
                 {/* Subsidiaries — indented under their parent */}
                 {(treeData?.entities ?? []).filter((s) => s.parentId === co.id).map((s) => (
-                  <button key={s.id} onClick={() => setSel({ kind: 'entity', entityId: s.id })} style={{ ...rowStyle(sel.kind === 'entity' && sel.entityId === s.id), paddingLeft: 26 }}>
+                  <button key={s.id} onClick={() => setSel({ kind: 'entity', entityId: s.id })} {...dropProps('entity', s.id)}
+                    style={{ ...rowStyle(sel.kind === 'entity' && sel.entityId === s.id), paddingLeft: 26, ...(isDropTarget(`entity:${s.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}>
                     <Building2 size={12} color={sel.kind === 'entity' && sel.entityId === s.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
                     <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{s.documentCount}</span>
@@ -259,7 +400,8 @@ export default function Library() {
                       <button
                         key={f.id}
                         onClick={() => setSel(sel.kind === 'folder' && sel.collectionId === f.id ? { kind: 'entity', entityId: co.id } : { kind: 'folder', collectionId: f.id })}
-                        style={{ ...rowStyle(sel.kind === 'folder' && sel.collectionId === f.id), paddingLeft: 26 }}
+                        {...dropProps('folder', f.id)}
+                        style={{ ...rowStyle(sel.kind === 'folder' && sel.collectionId === f.id), paddingLeft: 26, ...(isDropTarget(`folder:${f.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}
                       >
                         <FolderOpen size={12} color={sel.kind === 'folder' && sel.collectionId === f.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
                         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.kind === 'PERIOD' ? f.periodKey : f.name}</span>
@@ -278,7 +420,8 @@ export default function Library() {
                   <button
                     key={f.id}
                     onClick={() => setSel(sel.kind === 'folder' && sel.collectionId === f.id ? { kind: 'all' } : { kind: 'folder', collectionId: f.id })}
-                    style={rowStyle(sel.kind === 'folder' && sel.collectionId === f.id)}
+                    {...dropProps('folder', f.id)}
+                    style={{ ...rowStyle(sel.kind === 'folder' && sel.collectionId === f.id), ...(isDropTarget(`folder:${f.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}
                   >
                     <FolderOpen size={13} color={sel.kind === 'folder' && sel.collectionId === f.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
                     <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
@@ -348,31 +491,102 @@ export default function Library() {
 
           {/* Filters */}
           <div className="card" style={{ padding: '10px 12px', marginBottom: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <input className="input" style={{ width: 260 }} placeholder="Search by name…" value={q}
+            <input className="input" style={{ width: 260 }} placeholder={semantic ? 'Search names and content…' : 'Search by name…'} value={q}
               onChange={(e) => setQ(e.target.value)} />
-            <select
-              className="select"
-              style={{ width: 190 }}
-              value={sel.kind === 'folder' ? sel.collectionId : ''}
-              onChange={(e) => setSel(e.target.value ? { kind: 'folder', collectionId: e.target.value } : sel.kind === 'folder' ? { kind: 'all' } : sel)}
+            <button
+              className={semantic ? 'btn btn-sm' : 'btn btn-ghost btn-sm'}
+              onClick={() => setSemantic((v) => !v)}
+              title="Semantic also searches inside documents (embeddings), not just names — needs a processed document library"
+              style={{ whiteSpace: 'nowrap' }}
             >
-              <option value="">{sel.kind === 'entity' ? 'All company folders' : 'All folders'}</option>
-              {visibleFolders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-            </select>
-            <select className="select" style={{ width: 150 }} value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">Any status</option>
-              <option value="COMPLETED">Ready</option>
-              <option value="PROCESSING">Processing</option>
-              <option value="QUEUED">Queued</option>
-              <option value="FAILED">Failed</option>
-            </select>
-            <select className="select" style={{ width: 160, marginLeft: 'auto' }} value={sort} onChange={(e) => setSort(e.target.value)}>
-              <option value="uploadedAt">Newest first</option>
-              <option value="name">Name A–Z</option>
-              <option value="sizeBytes">Largest</option>
-            </select>
+              <Sparkles size={13} /> Semantic
+            </button>
+            {!isTrash ? (
+              <>
+                <select
+                  className="select"
+                  style={{ width: 190 }}
+                  value={sel.kind === 'folder' ? sel.collectionId : ''}
+                  onChange={(e) => setSel(e.target.value ? { kind: 'folder', collectionId: e.target.value } : sel.kind === 'folder' ? { kind: 'all' } : sel)}
+                >
+                  <option value="">{sel.kind === 'entity' ? 'All company folders' : 'All folders'}</option>
+                  {visibleFolders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
+                <select className="select" style={{ width: 150 }} value={status} onChange={(e) => setStatus(e.target.value)}>
+                  <option value="">Any status</option>
+                  <option value="COMPLETED">Ready</option>
+                  <option value="PROCESSING">Processing</option>
+                  <option value="QUEUED">Queued</option>
+                  <option value="FAILED">Failed</option>
+                </select>
+                <select className="select" style={{ width: 160, marginLeft: 'auto' }} value={sort} onChange={(e) => setSort(e.target.value)}>
+                  <option value="uploadedAt">Newest first</option>
+                  <option value="name">Name A–Z</option>
+                  <option value="sizeBytes">Largest</option>
+                </select>
+              </>
+            ) : null}
           </div>
 
+      {/* Table — hidden while the Trash view is selected below */}
+      {!isTrash ? (<>
+      {/* Bulk action bar — appears when rows are selected via checkboxes */}
+      {checked.size > 0 && can('EDITOR') ? (
+        <div className="card" style={{ padding: '10px 12px', marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>{checked.size} selected</span>
+          <select
+            className="select"
+            style={{ width: 210 }}
+            value=""
+            title="Move the selected documents to a folder"
+            onChange={async (e) => {
+              const v = e.target.value;
+              if (!v) return;
+              await api(`/api/workspaces/${wid}/documents/bulk-move`, {
+                method: 'POST',
+                body: { documentIds: [...checked], collectionId: v === '__none' ? null : v },
+              });
+              setChecked(new Set()); mutate(); refetchColls(); refetchTree();
+            }}
+          >
+            <option value="" disabled>Move to folder…</option>
+            <option value="__none">No folder (unfile)</option>
+            {(collData?.collections ?? []).map((c) => <option key={c.id} value={c.id}>{folderPath(collData?.collections ?? [], c.id)}</option>)}
+          </select>
+          <select
+            className="select"
+            style={{ width: 190 }}
+            value=""
+            title="Tag the selected documents to a company"
+            onChange={async (e) => {
+              const v = e.target.value;
+              if (!v) return;
+              await api(`/api/workspaces/${wid}/documents/bulk-tag`, {
+                method: 'POST',
+                body: { documentIds: [...checked], entityId: v === '__none' ? null : v },
+              });
+              setChecked(new Set()); mutate(); refetchTree();
+            }}
+          >
+            <option value="" disabled>Tag to company…</option>
+            <option value="__none">Unassigned</option>
+            {(treeData?.entities ?? []).map((en) => <option key={en.id} value={en.id}>{en.name}</option>)}
+          </select>
+          <button
+            className="btn btn-ghost btn-sm"
+            style={{ color: '#c0392b' }}
+            title="Move the selected documents to the Trash"
+            onClick={async () => {
+              if (!window.confirm(`Delete ${checked.size} document${checked.size === 1 ? '' : 's'}? They move to the Trash, where they stay for 30 days.`)) return;
+              await api(`/api/workspaces/${wid}/documents/bulk-delete`, { method: 'POST', body: { documentIds: [...checked] } });
+              setChecked(new Set()); mutate(); refetchTree();
+            }}
+          >
+            <Trash2 size={13} /> Delete
+          </button>
+          <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setChecked(new Set())}>Clear selection</button>
+        </div>
+      ) : null}
       {/* Table */}
       <div className="card">
         {isLoading && !data ? (
@@ -391,14 +605,51 @@ export default function Library() {
         ) : (
           <table className="table">
             <thead>
-              <tr><th>Document</th><th>Company</th><th>Collection</th><th>Pages</th><th>Size</th><th>Status</th><th>Uploaded</th><th></th></tr>
+              <tr>
+                {can('EDITOR') ? (
+                  <th style={{ width: 30 }}>
+                    <input
+                      type="checkbox"
+                      checked={allChecked}
+                      title="Select every document on this page"
+                      onChange={(e) =>
+                        setChecked((prev) => {
+                          const next = new Set(prev);
+                          if (e.target.checked) pageIds.forEach((id) => next.add(id));
+                          else pageIds.forEach((id) => next.delete(id));
+                          return next;
+                        })
+                      }
+                    />
+                  </th>
+                ) : null}
+                <th>Document</th><th>Company</th><th>Collection</th><th>Pages</th><th>Size</th><th>Status</th><th>Uploaded</th><th></th>
+              </tr>
             </thead>
             <tbody>
               {(sel.kind === 'unassigned'
                 ? [...data.documents].sort((a, b) => (b.assignmentStatus === 'NEEDS_CONFIRMATION' ? 1 : 0) - (a.assignmentStatus === 'NEEDS_CONFIRMATION' ? 1 : 0))
                 : data.documents
               ).map((doc) => (
-                <tr key={doc.id}>
+                <tr key={doc.id} draggable={can('EDITOR') && !doc.isDemo}
+                  onDragStart={(e) => { e.dataTransfer.setData('text/plain', doc.id); e.dataTransfer.effectAllowed = 'move'; }}>
+                  {can('EDITOR') ? (
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={checked.has(doc.id)}
+                        disabled={doc.isDemo}
+                        title={doc.isDemo ? 'Demo documents cannot be bulk-edited' : 'Select for bulk actions'}
+                        onChange={(e) =>
+                          setChecked((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(doc.id); else next.delete(doc.id);
+                            return next;
+                          })
+                        }
+                      />
+                    </td>
+                  ) : null}
                   <td className="strong">
                     <Link href={`/documents/${doc.id}`} style={{ color: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                       <FileText size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
@@ -412,6 +663,23 @@ export default function Library() {
                       >
                         <Mail size={10} /> Email
                       </span>
+                    ) : null}
+                    {doc._count && doc._count.supersedes > 0 ? (
+                      <span
+                        title={`This document replaced ${doc._count.supersedes} older version${doc._count.supersedes === 1 ? '' : 's'} — open Details to see the history`}
+                        style={{ marginLeft: 7, fontSize: 11, padding: '2px 8px', borderRadius: 999, background: 'rgba(28,79,216,.1)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
+                      >
+                        v{doc._count.supersedes + 1}
+                      </span>
+                    ) : null}
+                    {semantic && doc.snippet ? (
+                      <div
+                        title={doc.snippet}
+                        style={{ marginTop: 3, fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 }}
+                      >
+                        <Sparkles size={10} style={{ marginRight: 4, verticalAlign: -1 }} color="var(--accent)" />
+                        {doc.snippetPage != null ? `p.${doc.snippetPage} · ` : ''}{doc.snippet}
+                      </div>
                     ) : null}
                   </td>
                   <td>
@@ -497,7 +765,7 @@ export default function Library() {
                         ) : null}
                         <button className="btn btn-ghost btn-sm" title="Delete document" style={{ color: '#c0392b' }}
                           onClick={async () => {
-                            if (!window.confirm(`Delete "${doc.name}"? This removes the file, its analysis, and chat history for this document. This cannot be undone.`)) return;
+                            if (!window.confirm(`Delete "${doc.name}"? It moves to the Trash and stays there for 30 days — restore it any time before that.`)) return;
                             await api(`/api/workspaces/${wid}/documents/${doc.id}`, { method: 'DELETE' });
                             mutate();
                           }}>
@@ -513,16 +781,119 @@ export default function Library() {
         )}
       </div>
 
+      {/* Pager — page 1 only meant a workspace with 100+ documents could
+          never see the rest, even though the endpoint already paginates. */}
+      {data && data.meta.pages > 1 ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, fontSize: 12.5, color: 'var(--text-muted)', flexWrap: 'wrap' }}>
+          <span>
+            Showing {(curPage - 1) * PAGE_SIZE + 1}–{Math.min(curPage * PAGE_SIZE, data.meta.total)} of {data.meta.total}
+          </span>
+          <div style={{ display: 'flex', gap: 5, marginLeft: 'auto', alignItems: 'center' }}>
+            <button className="btn btn-secondary btn-sm" disabled={curPage <= 1} onClick={() => setPage(curPage - 1)}>← Prev</button>
+            {pageWindow(curPage, data.meta.pages).map((p, i) =>
+              p === '…' ? (
+                <span key={`e${i}`} style={{ padding: '0 2px' }}>…</span>
+              ) : (
+                <button
+                  key={p}
+                  className={p === curPage ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
+                  style={p === curPage ? {} : { minWidth: 30 }}
+                  onClick={() => setPage(p)}
+                >
+                  {p}
+                </button>
+              ),
+            )}
+            <button className="btn btn-secondary btn-sm" disabled={curPage >= data.meta.pages} onClick={() => setPage(curPage + 1)}>Next →</button>
+          </div>
+        </div>
+      ) : null}
+      </>) : (
+        /* Trash — soft-deleted documents: restore, or delete forever. */
+        <div className="card">
+          {trashLoading && !trashData ? (
+            <LoadingBlock label="Loading trash…" />
+          ) : !trashData || trashData.documents.length === 0 ? (
+            <EmptyState
+              icon={<Trash2 size={20} />}
+              title={q ? 'No deleted documents match this search' : 'Trash is empty'}
+              sub={q ? 'Try a different search term.' : 'Deleted documents stay here for 30 days, then they are permanently removed.'}
+            />
+          ) : (
+            <>
+              <table className="table">
+                <thead>
+                  <tr><th>Document</th><th>Company</th><th>Folder</th><th>Size</th><th>Deleted</th><th></th></tr>
+                </thead>
+                <tbody>
+                  {trashData.documents.map((doc) => (
+                    <tr key={doc.id}>
+                      <td className="strong">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <FileText size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 240, display: 'inline-block', verticalAlign: 'bottom' }}>{doc.name}</span>
+                        </span>
+                        {doc.source === 'EMAIL' ? (
+                          <span title="Received via email" style={{ marginLeft: 7, fontSize: 11, padding: '2px 8px', borderRadius: 999, background: 'var(--sunken)', color: 'var(--accent)' }}><Mail size={10} /> Email</span>
+                        ) : null}
+                      </td>
+                      <td style={{ fontSize: 12.5 }}>{doc.entity?.name ?? <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
+                      <td style={{ fontSize: 12.5 }}>{doc.collection?.name ?? <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
+                      <td style={{ fontSize: 12.5 }}>{formatBytes(doc.sizeBytes)}</td>
+                      <td style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{timeAgo(doc.deletedAt)}</td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        {can('EDITOR') ? (
+                          <>
+                            <button className="btn btn-ghost btn-sm" title="Restore to the Data Room"
+                              onClick={async () => {
+                                try {
+                                  await api(`/api/workspaces/${wid}/documents/trash/${doc.id}/restore`, { method: 'POST' });
+                                  mutateTrash(); refetchTree();
+                                } catch (err) {
+                                  window.alert(err instanceof Error ? err.message : 'Restore failed.');
+                                }
+                              }}>
+                              <RotateCcw size={13} /> Restore
+                            </button>
+                            <button className="btn btn-ghost btn-sm" title="Delete permanently" style={{ color: '#c0392b' }}
+                              onClick={async () => {
+                                if (!window.confirm(`Permanently delete “${doc.name}”? This cannot be undone.`)) return;
+                                await api(`/api/workspaces/${wid}/documents/trash/${doc.id}/purge`, { method: 'POST' });
+                                mutateTrash(); refetchTree();
+                              }}>
+                              <Trash2 size={13} /> Delete forever
+                            </button>
+                          </>
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div style={{ padding: '10px 14px', fontSize: 12.5, color: 'var(--text-muted)', borderTop: '1px solid var(--border, #e5e5e5)', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span>Deleted documents are kept for 30 days, then permanently removed.</span>
+                {trashData.meta.pages > 1 ? (
+                  <span style={{ marginLeft: 'auto' }}>
+                    Showing {(trashPage - 1) * PAGE_SIZE + 1}–{Math.min(trashPage * PAGE_SIZE, trashData.meta.total)} of {trashData.meta.total}
+                  </span>
+                ) : null}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
         </section>
       </div>
 
       {/* Upload modal */}
       <UploadModal
         open={uploadOpen}
-        onClose={() => { setUploadOpen(false); router.replace('/library'); }}
+        onClose={() => { setUploadOpen(false); setDroppedFiles([]); router.replace('/library'); }}
         workspaceId={wid}
         collections={collData?.collections ?? []}
         defaultCollection={sel.kind === 'folder' ? sel.collectionId : ''}
+        initialFiles={droppedFiles}
         onUploaded={() => { mutate(); refetchColls(); }}
       />
 
@@ -706,21 +1077,55 @@ function AddCompanyModal({ open, onClose, workspaceId, entities, defaultParent, 
 }
 
 // ── Upload modal with drag & drop ─────────────────────────────────
-function UploadModal({ open, onClose, workspaceId, collections, defaultCollection, onUploaded }: {
+function UploadModal({ open, onClose, workspaceId, collections, defaultCollection, initialFiles, onUploaded }: {
   open: boolean; onClose: () => void; workspaceId?: string;
-  collections: Collection[]; defaultCollection: string; onUploaded: () => void;
+  collections: Collection[]; defaultCollection: string; initialFiles?: File[]; onUploaded: () => void;
 }) {
   const [files, setFiles] = useState<File[]>([]);
   const [collectionId, setCollectionId] = useState(defaultCollection || '');
   const [over, setOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ documents: Doc[]; rejected: { file: string; reason: string }[] } | null>(null);
+  const [result, setResult] = useState<{ documents: Doc[]; rejected: { file: string; reason: string }[]; superseded?: { file: string; replaced: string }[] } | null>(null);
+  // Which chosen files would replace a same-named live document in the
+  // destination folder — shown per file BEFORE the upload is committed.
+  const [supersedeMap, setSupersedeMap] = useState<Record<string, { id: string; uploadedAt: string }>>({});
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) { setFiles([]); setResult(null); setError(null); }
-  }, [open]);
+    if (!open) {
+      setFiles([]); setResult(null); setError(null); setCollectionId(defaultCollection || '');
+    } else {
+      // A page-level file drop opens the modal with files already in hand —
+      // seed them, plus the destination the user had selected.
+      setCollectionId(defaultCollection || '');
+      if (initialFiles?.length) {
+        setFiles((prev) => {
+          const seen = new Set(prev.map((f) => f.name + f.size));
+          return [...prev, ...initialFiles.filter((f) => !seen.has(f.name + f.size))].slice(0, 20);
+        });
+      }
+    }
+  }, [open, initialFiles, defaultCollection]);
+
+  // Supersede pre-check: ask the backend which of the currently chosen
+  // files collide with a live same-named document in the destination.
+  useEffect(() => {
+    if (!open || !files.length) { setSupersedeMap({}); return; }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api<{ supersede: Record<string, { id: string; uploadedAt: string }> }>(
+          `/api/workspaces/${workspaceId}/documents/supersede-check`,
+          { method: 'POST', body: { names: files.map((f) => f.name), collectionId: collectionId || null } },
+        );
+        if (!cancelled) setSupersedeMap(res.supersede);
+      } catch {
+        if (!cancelled) setSupersedeMap({});
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [open, files, collectionId, workspaceId]);
 
   function addFiles(list: FileList | null) {
     if (!list) return;
@@ -771,6 +1176,12 @@ function UploadModal({ open, onClose, workspaceId, collections, defaultCollectio
               </ul>
             </div>
           ) : null}
+          {result.superseded?.length ? (
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              {result.superseded.length} file{result.superseded.length === 1 ? '' : 's'} replaced an older same-named
+              version — the previous version stays in each document’s history (Details → Versions).
+            </div>
+          ) : null}
           <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
             Documents appear in the library as “Queued”, then “Processing” while Lumen parses text,
             tables and structure. You'll be notified when each one is ready.
@@ -805,6 +1216,14 @@ function UploadModal({ open, onClose, workspaceId, collections, defaultCollectio
                 <div key={f.name + f.size} style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }}>
                   <FileText size={14} color="var(--text-muted)" />
                   <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
+                  {supersedeMap[f.name.toLowerCase()] ? (
+                    <span
+                      title={`Replaces the existing “${f.name}” (uploaded ${new Date(supersedeMap[f.name.toLowerCase()].uploadedAt).toLocaleDateString()}) — the old version is kept in its history`}
+                      style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, background: 'rgba(180,120,0,.15)', color: '#b47800', whiteSpace: 'nowrap' }}
+                    >
+                      Replaces existing
+                    </span>
+                  ) : null}
                   <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{formatBytes(f.size)}</span>
                   <button className="btn btn-ghost btn-sm" style={{ padding: '0 5px' }}
                     onClick={() => setFiles(files.filter((x) => x !== f))}><X size={13} /></button>

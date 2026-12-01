@@ -18,6 +18,7 @@ interface DocDetail {
   id: string; name: string; fileType: string; mimeType: string; sizeBytes: number;
   pageCount: number | null; status: string; error: string | null; isDemo: boolean; tablesUnavailable: boolean;
   uploadedAt: string; processedAt: string | null;
+  supersededById: string | null;
   collection: { id: string; name: string } | null;
   owner: { id: string; firstName: string; lastName: string } | null;
   summary: {
@@ -33,18 +34,29 @@ interface DocDetail {
 
 export default function DocumentViewer() {
   const { id } = useParams<{ id: string }>();
-  const { workspace } = useWorkspace();
+  const { workspace, can } = useWorkspace();
   const wid = workspace?.workspace.id;
   const [tab, setTab] = useState<'summary' | 'text' | 'tables'>('summary');
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   // The documents router is workspace-scoped (/api/workspaces/:wid/documents)
   // — the bare /api/documents/:id form 404s.
-  const { data, isLoading, error } = useSWR(
+  const { data, isLoading, error, mutate } = useSWR(
     wid && id ? `doc-${id}` : null,
-    () => api<{ document: DocDetail }>(`/api/workspaces/${wid}/documents/${id}`),
+    () => api<{ document: DocDetail; versions: { id: string; name: string; uploadedAt: string; sizeBytes: number }[] }>(`/api/workspaces/${wid}/documents/${id}`),
   );
   const doc = data?.document;
+  const versions = data?.versions;
+
+  async function makeCurrent(documentId: string, name: string) {
+    if (!window.confirm(`Make “${name}” the current version? The version that is current now moves into the history.`)) return;
+    try {
+      await api(`/api/workspaces/${wid}/documents/${documentId}/make-current`, { method: 'POST' });
+      await mutate();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Could not make this version current.');
+    }
+  }
 
   if (!wid || isLoading) return <main className="content"><LoadingBlock label="Loading document…" /></main>;
   if (error || !doc) {
@@ -105,6 +117,14 @@ export default function DocumentViewer() {
           </div>
         </div>
         {downloadError ? <div className="badge badge-warning" style={{ marginTop: 8 }}>{downloadError}</div> : null}
+        {doc.supersededById ? (
+          <div className="badge badge-warning" style={{ marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            Older version — replaced by a newer upload
+            {can('EDITOR') ? (
+              <button className="btn btn-secondary btn-sm" onClick={() => makeCurrent(doc.id, doc.name)}>Make current</button>
+            ) : null}
+          </div>
+        ) : null}
         {doc.tablesUnavailable ? (
           <div className="badge badge-warning" style={{ marginTop: 8 }} title="PDF parsed without the table service — table detection, cell references and region highlights are unavailable. Retry processing after the parse service is back to restore them.">
             ⚑ Tables unavailable — parsed without table detection
@@ -133,6 +153,44 @@ export default function DocumentViewer() {
             <strong>Demo document.</strong> This is sample reference content — clearly distinct from your real uploads.
             Its structure, tables, and citations behave exactly like a real processed document.
           </div>
+        </div>
+      ) : null}
+
+      {/* Version history — older versions this document superseded */}
+      {versions && versions.length > 0 ? (
+        <div className="card card-pad" style={{ marginBottom: 16 }}>
+          <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 6 }}>Versions</div>
+          <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>
+            This document replaced {versions.length} older version{versions.length === 1 ? '' : 's'} — same name, same folder.
+            Older versions keep their extracted analysis and stay reachable.
+          </div>
+          <table className="table">
+            <thead>
+              <tr><th>Document</th><th>Uploaded</th><th>Size</th><th></th></tr>
+            </thead>
+            <tbody>
+              {versions.map((v) => (
+                <tr key={v.id}>
+                  <td className="strong">
+                    <Link href={`/documents/${v.id}`} style={{ color: 'inherit', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <FileText size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260, display: 'inline-block', verticalAlign: 'bottom' }}>{v.name}</span>
+                    </Link>
+                  </td>
+                  <td style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{formatDate(v.uploadedAt)}</td>
+                  <td style={{ fontSize: 12.5 }}>{formatBytes(v.sizeBytes)}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    {can('EDITOR') ? (
+                      <button className="btn btn-ghost btn-sm" title="Promote this older version to current"
+                        onClick={() => makeCurrent(v.id, v.name)}>
+                        Make current
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       ) : null}
 
