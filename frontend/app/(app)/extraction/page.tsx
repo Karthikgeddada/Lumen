@@ -360,8 +360,10 @@ function ProgressPipeline({ progress, status }: { progress: Progress | null; sta
           </span>
         ))}
       </div>
-      {!done && progress?.detail ? (
-        <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 8 }}>{progress.detail}</div>
+      {!done ? (
+        <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 8 }}>
+          {progress?.detail ?? 'Waiting for an extraction worker — usually starts within a few seconds…'}
+        </div>
       ) : null}
       <style>{'@keyframes lumen-pulse { 0%,100% { opacity: 1 } 50% { opacity: .55 } }'}</style>
     </div>

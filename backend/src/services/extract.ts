@@ -125,12 +125,27 @@ export async function runExtraction(taskId: string): Promise<void> {
   if (!hasAI()) {
     await prisma.extractionTask.update({
       where: { id: taskId },
-      data: { status: 'FAILED', error: aiUnavailableMessage() },
+      data: { status: 'FAILED', error: aiUnavailableMessage(), progress: Prisma.DbNull },
     });
     return;
   }
 
   const documentIds = (task.documentIds as string[]) || [];
+
+  // Claim the run VISIBLY before any slow work: field auto-discovery is an
+  // AI pass that can take 30s+ — without this the modal sits at "Queued 0%"
+  // through it and looks stuck.
+  await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'RUNNING', error: null, overview: Prisma.DbNull } });
+  await setProgress(
+    taskId,
+    'PARSING',
+    5,
+    task.fields.length === 0
+      ? 'Reading the documents and finding extractable fields'
+      : documentIds.length === 1
+        ? 'Reading the document structure'
+        : `Reading ${documentIds.length} documents`,
+  );
 
   // Fields are OPTIONAL. A task created with none runs auto-discovery: the
   // AI proposes fields from the documents' actual headings and table
@@ -141,7 +156,7 @@ export async function runExtraction(taskId: string): Promise<void> {
     if (documentIds.length === 0) {
       await prisma.extractionTask.update({
         where: { id: taskId },
-        data: { status: 'FAILED', error: 'No source documents selected.' },
+        data: { status: 'FAILED', error: 'No source documents selected.', progress: Prisma.DbNull },
       });
       return;
     }
@@ -149,10 +164,11 @@ export async function runExtraction(taskId: string): Promise<void> {
     if (!discovered.length) {
       await prisma.extractionTask.update({
         where: { id: taskId },
-        data: { status: 'FAILED', error: 'Lumen could not detect extractable fields in these documents. Add fields manually and re-run.' },
+        data: { status: 'FAILED', error: 'Lumen could not detect extractable fields in these documents. Add fields manually and re-run.', progress: Prisma.DbNull },
       });
       return;
     }
+    await setProgress(taskId, 'PARSING', 10, `Found ${discovered.length} fields to extract`);
     await prisma.extractionField.createMany({
       data: discovered.map((f, i) => ({
         taskId,
@@ -166,9 +182,6 @@ export async function runExtraction(taskId: string): Promise<void> {
     });
     task.fields = await prisma.extractionField.findMany({ where: { taskId }, orderBy: { order: 'asc' } });
   }
-
-  await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'RUNNING', error: null, overview: Prisma.DbNull } });
-  await setProgress(taskId, 'PARSING', 8, documentIds.length === 1 ? 'Reading the document structure' : `Reading ${documentIds.length} documents`);
 
   try {
     const docsTotal = Math.max(1, documentIds.length);
