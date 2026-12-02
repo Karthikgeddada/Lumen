@@ -7,6 +7,7 @@ import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { useWorkspace } from '../../lib/workspace';
 import { ErrorBanner, Field } from '../../components/ui';
+import { Check, Copy } from 'lucide-react';
 
 const INDUSTRIES = ['Finance', 'Technology', 'Industrial', 'Legal', 'Research', 'Business'];
 
@@ -38,6 +39,10 @@ function OnboardingInner() {
   const [inviteRole, setInviteRole] = useState('EDITOR');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Invites created in this session with their accept links — email delivery
+  // isn't configured on the free tier, so the inviter shares the URL directly.
+  const [sent, setSent] = useState<{ email: string; role: string; url: string }[]>([]);
+  const [copied, setCopied] = useState<string | null>(null);
 
   async function createWorkspace(e: React.FormEvent) {
     e.preventDefault();
@@ -63,10 +68,14 @@ function OnboardingInner() {
     try {
       const ws = workspaces[0];
       if (ws) {
-        await api(`/api/workspaces/${ws.workspace.id}/invitations`, {
+        // The backend records the invite (7-day expiry, chosen role) and
+        // returns its accept URL; the invitee registers/signs in with THIS
+        // email and accepts, and the role is enforced on accept.
+        const res = await api<{ acceptUrl?: string }>(`/api/workspaces/${ws.workspace.id}/invitations`, {
           method: 'POST',
           body: { email: inviteEmail, role: inviteRole },
         });
+        setSent((s) => [...s, { email: inviteEmail.trim(), role: inviteRole, url: res.acceptUrl ?? `${window.location.origin}/invite/` }]);
       }
       setInviteEmail('');
     } catch (err) {
@@ -154,12 +163,38 @@ function OnboardingInner() {
               </div>
               <div style={{ display: 'flex', gap: 10 }}>
                 <button className="btn btn-secondary btn-lg" onClick={sendInvite} disabled={busy} style={{ flex: 1 }}>
-                  Send invite
+                  {busy ? 'Inviting…' : 'Send invite'}
                 </button>
                 <button className="btn btn-primary btn-lg" onClick={() => setStep(3)} style={{ flex: 1 }}>
-                  Skip for now
+                  {sent.length ? 'Continue' : 'Skip for now'}
                 </button>
               </div>
+              {sent.length ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                    Email delivery isn't set up yet — share this link with them directly (valid 7 days). They must
+                    register or sign in with that exact email to accept.
+                  </div>
+                  {sent.map((s, i) => (
+                    <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                        {s.email} · {s.role.toLowerCase()}
+                      </div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input className="input mono" readOnly value={s.url} onFocus={(e) => e.currentTarget.select()} style={{ fontSize: 12 }} />
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          style={{ whiteSpace: 'nowrap' }}
+                          onClick={() => { navigator.clipboard?.writeText(s.url); setCopied(String(i)); }}
+                          title="Copy invite link"
+                        >
+                          {copied === String(i) ? <Check size={14} /> : <Copy size={14} />} {copied === String(i) ? 'Copied' : 'Copy link'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
             </div>
           ) : null}
 

@@ -235,7 +235,12 @@ router.post(
     const ws = await prisma.workspace.findUnique({ where: { id: req.ws!.id }, select: { name: true } });
     await sendInvitation(email, `${inviter?.firstName ?? 'A teammate'}`, ws!.name, `${config.frontendUrl}/invite/${invitation.token}`);
     await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'invitation.sent', targetType: 'invitation', targetId: invitation.id, meta: { email, role: body.role } });
-    res.status(201).json({ invitation: { ...invitation, token: undefined } });
+    // Email delivery is optional (with no SMTP configured the mailer logs
+    // instead of sending), so the accept URL is returned to the inviter: the
+    // UI shows it with a copy button and the invite still reaches its
+    // recipient — chat, WhatsApp, whatever. The endpoint is ADMIN-gated, so
+    // handing the token back is safe.
+    res.status(201).json({ invitation: { ...invitation, token: undefined }, acceptUrl: `${config.frontendUrl}/invite/${invitation.token}` });
   }),
 );
 

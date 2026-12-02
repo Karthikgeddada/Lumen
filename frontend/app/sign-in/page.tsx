@@ -3,12 +3,18 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { useAuth } from '../../lib/auth';
 import { ErrorBanner, Field } from '../../components/ui';
 
 export default function SignIn() {
   const { signIn } = useAuth();
   const router = useRouter();
+  // ?next=/invite/<token> etc. — post-login destination (e.g. an invite link
+  // that bounced here because the user wasn't signed in). Sanitized to an
+  // app-relative path.
+  const next = useSearchParams().get('next');
+  const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -22,9 +28,9 @@ export default function SignIn() {
     setBusy(true); setError(null); setUnverified(false);
     try {
       await signIn(email, password, keep);
-      // Straight to the dashboard after login — no onboarding or other steps
+      // Straight to the post-login destination — no onboarding or other steps
       // in between. The dashboard handles workspace-less users gracefully.
-      router.replace('/dashboard');
+      router.replace(dest);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in failed.';
       setError(msg);
@@ -69,7 +75,7 @@ export default function SignIn() {
           </form>
           <div style={{ height: 1, background: 'var(--border)', margin: '20px 0' }} />
           <div className="auth-foot" style={{ marginTop: 0 }}>
-            New to Lumen? <Link href="/register">Create an account</Link>
+            New to Lumen? <Link href={`/register${dest !== '/dashboard' ? `?next=${encodeURIComponent(dest)}` : ''}`}>Create an account</Link>
           </div>
         </div>
         <div className="auth-foot">© 2026 Lumen — Covenant & Portfolio Intelligence</div>

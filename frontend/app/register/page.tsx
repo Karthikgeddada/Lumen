@@ -23,6 +23,12 @@ function RegisterInner() {
   const router = useRouter();
   const params = useSearchParams();
   const { setUser } = useAuth();
+  // ?next=/invite/<token> etc. — an invite link that bounced here because the
+  // invited person had no account yet. After registering they should land
+  // straight on the invite accept, skipping onboarding. Sanitized to an
+  // app-relative path.
+  const next = params.get('next');
+  const dest = next && next.startsWith('/') && !next.startsWith('//') ? next : '/onboarding';
 
   const [form, setForm] = useState({ firstName: '', lastName: '', email: '', password: '', acceptTerms: false });
   const [busy, setBusy] = useState(false);
@@ -40,7 +46,7 @@ function RegisterInner() {
       // immediately — go straight into the app, no email needed.
       if (data.accessToken && data.refreshToken) {
         storeTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
-        router.replace('/onboarding');
+        router.replace(dest);
         return;
       }
       // No session back: this email already has a verified account. Nothing
