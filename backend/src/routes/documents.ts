@@ -11,7 +11,7 @@ import { audit, paginate, pageMeta } from '../utils';
 import { assertStorageQuota, workspaceHasStorage, putObject, presignedDownloadUrl, storageKey, storageMode, dbGetObject, verifyFileToken } from '../services/storage';
 import { enqueue } from '../services/queue';
 import { purgeOneDocument, purgeLiveDocumentChain } from '../services/maintenance';
-import { isParseable, extOf } from '../services/parsers';
+import { extOf } from '../services/parsers';
 import { embed, hasAI } from '../services/ai';
 
 const router = Router({ mergeParams: true }); // inherit :workspaceId from the app.use mount — routers do not merge parent params by default
@@ -61,10 +61,10 @@ router.post(
 
     for (const file of files) {
       // ANY file format is accepted — the Data Room is where data is stored.
-      // Formats Lumen can parse are processed as before; everything else is
-      // stored as-is with status STORED (kept, downloadable, deduped).
+      // Everything lands as STORED (kept, downloadable, deduped). Parsing and
+      // extraction are OPT-IN: they run only when the user starts them from
+      // the document page or Extraction & Review.
       const ext = extOf(file.originalname) || 'bin';
-      const parseable = isParseable(ext);
       if (!(await workspaceHasStorage(req.ws!.id, file.size))) {
         rejected.push({ file: file.originalname, reason: `Storage is full — the ${quotaMb} MB workspace limit would be exceeded. Delete documents (check the Trash) to free space.` });
         continue;
@@ -114,7 +114,7 @@ router.post(
       }
 
       await prisma.$transaction([
-        prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: parseable ? 'QUEUED' : 'STORED' } }),
+        prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: 'STORED' } }),
         prisma.workspace.update({
           where: { id: req.ws!.id },
           data: { storageUsedBytes: { increment: file.size } },
@@ -143,15 +143,15 @@ router.post(
         ]);
         superseded.push({ file: file.originalname, replaced: prior.id });
       }
-      // Only parseable formats are processed; STORED files skip the worker.
-      if (parseable) await enqueue('PROCESS_DOCUMENT', { documentId: doc.id });
+      // No auto-processing here: extraction only happens when the user
+      // explicitly starts it (POST /documents/:id/retry handles STORED docs).
       await audit({
         workspaceId: req.ws!.id,
         actorId: req.auth!.userId,
         action: 'document.uploaded',
         targetType: 'document',
         targetId: doc.id,
-        meta: { name: doc.name, sizeBytes: file.size, stored: !parseable || undefined },
+        meta: { name: doc.name, sizeBytes: file.size },
         ip: req.ip,
       });
 
@@ -462,14 +462,12 @@ router.post(
             const segs = (d.intakePath ?? d.name).split('/');
             const folderPath = segs.slice(0, -1).join('/');
             const collectionId = folderPath ? await ensureFolder(folderPath) : destId;
-            // Parseable formats are queued for processing; anything else is
-            // filed as-is with status STORED (kept, never parsed).
-            const parseable = isParseable(extOf(d.name));
+            // Everything is filed as STORED — parsing is opt-in via the
+            // document page / Extraction & Review, never automatic.
             await tx.document.update({
               where: { id: d.id },
-              data: { collectionId, entityId, status: parseable ? 'QUEUED' : 'STORED' },
+              data: { collectionId, entityId, status: 'STORED' },
             });
-            if (parseable) await enqueue('PROCESS_DOCUMENT', { documentId: d.id }, {}, tx);
             filed.push({ id: d.id, name: d.name });
           }
 
@@ -1056,8 +1054,10 @@ router.post(
     if (!doc) throw new ApiError(404, 'NOT_FOUND', 'Document not found.');
     if (doc.isDemo) throw new ApiError(409, 'DEMO_DOCUMENT', 'Demo documents cannot be reprocessed.');
     const stuck = doc.status === 'PROCESSING' && Date.now() - doc.updatedAt.getTime() > STUCK_AFTER_MS;
-    if (doc.status !== 'FAILED' && !stuck) {
-      throw new ApiError(409, 'STILL_PROCESSING', 'Processing is still in progress — retry unlocks for failed documents, or ones stuck for 15+ minutes.');
+    // STORED (just uploaded, never processed) and FAILED docs can start/restart
+    // processing; this endpoint doubles as the explicit "Extract data" trigger.
+    if (doc.status !== 'FAILED' && doc.status !== 'STORED' && !stuck) {
+      throw new ApiError(409, 'STILL_PROCESSING', 'Processing is already running for this document — retry unlocks for stored or failed documents, or ones stuck for 15+ minutes.');
     }
     if (storageMode() === 's3' && !hasStorage()) throw new ApiError(503, 'STORAGE_UNCONFIGURED', 'S3 storage is selected but not configured. Set the STORAGE_* environment variables, or remove STORAGE_DRIVER to store files in the database.');
     await prisma.document.update({

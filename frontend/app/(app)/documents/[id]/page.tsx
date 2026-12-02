@@ -94,6 +94,18 @@ export default function DocumentViewer() {
     }
   }
 
+  // Explicit extraction trigger — uploading never auto-processes; the user
+  // starts parsing (text, tables, structure, summary) when they want it.
+  async function startExtraction() {
+    setDownloadError(null);
+    try {
+      await api(`/api/workspaces/${wid}/documents/${doc!.id}/retry`, { method: 'POST' });
+      await mutate();
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Could not start extraction.');
+    }
+  }
+
   // Group sections under their top heading.
   const headings: { heading: string; sections: typeof doc.sections }[] = [];
   for (const s of doc.sections) {
@@ -235,13 +247,15 @@ export default function DocumentViewer() {
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Stored — not processed</div>
             <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-              The original file is kept here exactly as uploaded. Text, table, and structure extraction happens in
-              Extraction &amp; Review when you start it.
+              The original file is kept here exactly as uploaded, nothing has been run against it. Start extraction to
+              read out text, tables, and structure for the Assistant and Extraction &amp; Review.
             </div>
           </div>
-          <Link className="btn btn-secondary btn-sm" href={`/extraction?doc=${doc.id}`} style={{ whiteSpace: 'nowrap' }}>
-            <ClipboardCheck size={14} /> Extract data
-          </Link>
+          {can('EDITOR') ? (
+            <button className="btn btn-secondary btn-sm" onClick={startExtraction} style={{ whiteSpace: 'nowrap' }}>
+              <ClipboardCheck size={14} /> Start extraction
+            </button>
+          ) : null}
         </div>
       ) : null}
 
