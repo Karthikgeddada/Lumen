@@ -80,4 +80,4 @@ services:
       - key: LUMEN_PYTHON_BIN
         value: /opt/render/project/py-venv/bin/python
       - key: PARSE_TIMEOUT_MS
-        value: "120000"
+        value: "240000" # OCR'd scans (RapidOCR model load + rasterize + OCR, bounded to 25 pages) can exceed 120s; the worker's own job timeout is 10 min

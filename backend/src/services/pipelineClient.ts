@@ -42,11 +42,21 @@ export function sidecarEnv(): SidecarEnv | null {
 }
 
 /**
- * Formats the Python parsers handle better than the JS parsers. Legacy
- * .xls and .doc stay local — openpyxl and python-docx do not read them.
+ * Every extension the Python parsers handle (parse_dispatch in
+ * python-pipelines/parsers.py). doc / xls / txt stay JS-only — legacy .doc
+ * is best-effort mammoth, .xls / .txt are solid in SheetJS / Node, and
+ * openpyxl / python-docx do not read the legacy formats — so those keep
+ * their existing JS path; everything else goes to Python first with the
+ * JS parsers behind it as fallback where they exist.
  */
+const PY_PARSED_EXTS = new Set([
+  'pdf', 'docx', 'xlsx', 'csv',
+  'pptx', 'rtf', 'msg', 'eml', 'html', 'htm', 'epub', 'zip',
+  'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp',
+]);
+
 export function sidecarSupported(ext: string): boolean {
-  return ext === 'pdf' || ext === 'docx' || ext === 'xlsx' || ext === 'csv';
+  return PY_PARSED_EXTS.has(ext);
 }
 
 // ── Local in-process Python (production path: one service, zero config) ──

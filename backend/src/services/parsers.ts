@@ -292,7 +292,13 @@ export async function parseDocument(filePath: string, ext: string, baseName: str
   }
 }
 
-export const SUPPORTED_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt'];
+export const SUPPORTED_EXTENSIONS = [
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt',
+  // Python-parsed formats (python-pipelines/parsers.py): slides, emails,
+  // long-tail documents, archives, and images/scans via RapidOCR.
+  'pptx', 'rtf', 'msg', 'eml', 'html', 'htm', 'epub', 'zip',
+  'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp',
+];
 export const extOf = (filename: string) => path.extname(filename).replace('.', '').toLowerCase();
 // True when Lumen can extract text/tables from this extension. Everything
 // else is still accepted into the Data Room — the Data Room is where data is
