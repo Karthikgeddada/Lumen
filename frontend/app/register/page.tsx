@@ -7,7 +7,10 @@ import { api, storeTokens } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { ErrorBanner, Field } from '../../components/ui';
 
-// Registration → inline 6-digit email verification → signed in.
+// Registration → straight into the app. Email verification was removed:
+// new accounts are created verified and the backend returns a session
+// immediately. The only no-session case is an email that already has an
+// account, which surfaces as an error pointing at sign-in.
 export default function Register() {
   return (
     <Suspense fallback={null}>
@@ -21,106 +24,33 @@ function RegisterInner() {
   const params = useSearchParams();
   const { setUser } = useAuth();
 
-  const [step, setStep] = useState<'form' | 'verify'>('form');
   const [form, setForm] = useState({ firstName: '', lastName: '', email: '', password: '', acceptTerms: false });
-  const [code, setCode] = useState(['', '', '', '', '', '']);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
-
-  const codeInput = (i: number, val: string) => {
-    const digits = val.replace(/\D/g, '').slice(-1);
-    const next = [...code];
-    next[i] = digits;
-    setCode(next);
-    if (digits && i < 5) {
-      const el = document.getElementById(`code-${i + 1}`) as HTMLInputElement | null;
-      el?.focus();
-    }
-  };
 
   async function register(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
-      const data = await api<{ user?: unknown; accessToken?: string; refreshToken?: string }>('/api/auth/register', {
+      const data = await api<{ user?: unknown; accessToken?: string; refreshToken?: string; message?: string }>('/api/auth/register', {
         method: 'POST',
         body: { ...form, acceptTerms: true },
       });
-      // New flow: the backend creates verified accounts and returns a session
-      // immediately — go straight into the app, no email needed. Fall back to
-      // the code flow for accounts that predate this change.
+      // The backend creates verified accounts and returns a session
+      // immediately — go straight into the app, no email needed.
       if (data.accessToken && data.refreshToken) {
         storeTokens({ accessToken: data.accessToken, refreshToken: data.refreshToken });
         router.replace('/onboarding');
         return;
       }
-      setStep('verify');
-      setInfo(`We sent a 6-digit code to ${form.email}. It expires in 15 minutes.`);
+      // No session back: this email already has a verified account. Nothing
+      // was emailed — point the user at sign-in instead of a code screen.
+      setError(data.message ?? 'An account with this email already exists. Please sign in.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed.');
     } finally {
       setBusy(false);
     }
-  }
-
-  async function verify(e?: React.FormEvent) {
-    e?.preventDefault();
-    setBusy(true); setError(null);
-    try {
-      const data = await api<{ user: unknown; accessToken: string; refreshToken: string }>('/api/auth/verify', {
-        method: 'POST',
-        body: { email: form.email, code: code.join('') },
-      });
-      storeTokens(data);
-      router.replace('/onboarding');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verification failed.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function resend() {
-    setBusy(true); setError(null);
-    try {
-      await api('/api/auth/resend', { method: 'POST', body: { email: form.email } });
-      setInfo('A new code is on its way.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not resend.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (step === 'verify') {
-    return (
-      <div className="auth-wrap">
-        <div className="auth-card">
-          <div className="auth-brand"><span className="mark">L</span> Lumen</div>
-          <div className="card card-pad">
-            <div className="auth-title">Check your email</div>
-            <div className="auth-sub" style={{ marginBottom: 22 }}>{info ?? `Enter the 6-digit code sent to ${form.email}.`}</div>
-            <ErrorBanner message={error} />
-            <form onSubmit={verify}>
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 18 }}>
-                {code.map((c, i) => (
-                  <input key={i} id={`code-${i}`} className="input mono" value={c} onChange={(e) => codeInput(i, e.target.value)}
-                    inputMode="numeric" autoComplete="one-time-code" autoFocus={i === 0} required
-                    style={{ width: 46, height: 52, fontSize: 20, textAlign: 'center', fontWeight: 600 }} />
-                ))}
-              </div>
-              <button className="btn btn-primary btn-lg btn-block" disabled={busy || code.some((c) => !c)} type="submit">
-                {busy ? 'Verifying…' : 'Verify and continue'}
-              </button>
-            </form>
-            <div className="auth-foot">
-              Didn't get it? <button className="btn btn-ghost btn-sm" onClick={resend} disabled={busy} style={{ padding: 0, color: 'var(--blue-text)' }}>Resend code</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
   }
 
   return (
