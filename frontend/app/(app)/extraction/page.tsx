@@ -440,6 +440,8 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
   const [editing, setEditing] = useState<Result | null>(null);
   const [editValue, setEditValue] = useState('');
   const [ingestConflicts, setIngestConflicts] = useState<IngestConflict[] | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const { data, mutate } = useSWR(taskId, (id: string) =>
     api<{ task: { id: string; name: string; status: string; error: string | null; progress: Progress | null; overview: Overview | null; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
@@ -450,8 +452,32 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
   const task = data?.task;
 
   async function setReview(result: Result, patch: Partial<Pick<Result, 'status' | 'value' | 'flagged'>>) {
-    await api(`/api/extraction-results/${result.id}`, { method: 'PATCH', body: patch });
-    mutate();
+    setDetailError(null);
+    try {
+      await api(`/api/extraction-results/${result.id}`, { method: 'PATCH', body: patch });
+      mutate();
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : 'Could not update the result.');
+    }
+  }
+
+  // Authorized download via the API client (Bearer header) — a plain link to
+  // the API URL would send no Authorization header and always 401.
+  async function exportXlsx() {
+    setExporting(true); setDetailError(null);
+    try {
+      const blob = await api<Blob>(`/api/extraction-tasks/${taskId}/export?format=xlsx`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${task?.name || 'extraction'}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setExporting(false);
+    }
   }
 
   return (
@@ -463,20 +489,25 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
               {task.status}
             </span>
             <span className="card-sub">{task.results.length} values across {task.fields.length} fields · verified values sync to analytics automatically</span>
-            <a className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }}
-              href={`${process.env.NEXT_PUBLIC_API_URL}/api/extraction-tasks/${task.id}/export?format=xlsx`}
-              target="_blank" rel="noreferrer">
-              <Download size={13} /> Export
-            </a>
+            <button className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }} onClick={exportXlsx} disabled={exporting}>
+              <Download size={13} /> {exporting ? 'Exporting…' : 'Export'}
+            </button>
             {canEdit ? (
               <button className="btn btn-secondary btn-sm" onClick={async () => {
-                const res = await api<IngestResponse>(`/api/extraction-tasks/${task.id}/ingest-analytics`, { method: 'POST' });
-                setIngestConflicts(res?.conflicts?.length ? res.conflicts : []);
+                setDetailError(null);
+                try {
+                  const res = await api<IngestResponse>(`/api/extraction-tasks/${task.id}/ingest-analytics`, { method: 'POST' });
+                  setIngestConflicts(res?.conflicts?.length ? res.conflicts : []);
+                } catch (err) {
+                  setDetailError(err instanceof Error ? err.message : 'Could not re-sync analytics.');
+                }
               }}>
                 <Sparkles size={13} /> Re-sync analytics
               </button>
             ) : null}
           </div>
+
+          <ErrorBanner message={detailError} />
 
           <ProgressPipeline progress={task.progress} status={task.status} />
           {task.status === 'COMPLETED' && task.overview ? <TaskOverview overview={task.overview} /> : null}

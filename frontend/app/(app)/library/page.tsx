@@ -154,6 +154,9 @@ export default function Library() {
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [fileDrag, setFileDrag] = useState(false);
   const [droppedFiles, setDroppedFiles] = useState<File[]>([]);
+  // Surfaces list-action failures (e.g. a document retry that errors) in the
+  // page banner instead of letting them vanish in an unhandled rejection.
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Data Room selection — what the right-hand column shows.
   const [sel, setSel] = useState<Selection>({ kind: 'all' });
@@ -366,6 +369,7 @@ export default function Library() {
           </div>
         </div>
       ) : null}
+      <ErrorBanner message={actionError} />
       <div className="page-head">
         <div>
           <div className="page-title">Data Room</div>
@@ -797,8 +801,13 @@ export default function Library() {
                               className="btn btn-primary btn-sm"
                               title={`Tag to ${sug.name} and file it into its current-quarter folder`}
                               onClick={async () => {
-                                await api(`/api/workspaces/${wid}/borrowers/tag-document`, { method: 'POST', body: { documentId: doc.id, entityId: sug.id, autoFile: true } });
-                                mutate(); refetchTree();
+                                setActionError(null);
+                                try {
+                                  await api(`/api/workspaces/${wid}/borrowers/tag-document`, { method: 'POST', body: { documentId: doc.id, entityId: sug.id, autoFile: true } });
+                                  mutate(); refetchTree();
+                                } catch (err) {
+                                  setActionError(err instanceof Error ? err.message : 'Could not file the document.');
+                                }
                               }}
                             >
                               <Building2 size={12} /> File to {sug.name}
@@ -811,8 +820,13 @@ export default function Library() {
                           className="btn btn-ghost btn-sm"
                           title="Keep unassigned; stop asking"
                           onClick={async () => {
-                            await api(`/api/workspaces/${wid}/documents/${doc.id}`, { method: 'PATCH', body: { assignmentStatus: 'DISMISSED' } });
-                            mutate();
+                            setActionError(null);
+                            try {
+                              await api(`/api/workspaces/${wid}/documents/${doc.id}`, { method: 'PATCH', body: { assignmentStatus: 'DISMISSED' } });
+                              mutate();
+                            } catch (err) {
+                              setActionError(err instanceof Error ? err.message : 'Could not dismiss the document.');
+                            }
                           }}
                         >
                           Dismiss
@@ -862,7 +876,15 @@ export default function Library() {
                         {doc.status === 'FAILED' || (doc.status === 'PROCESSING' && Date.now() - new Date(doc.uploadedAt).getTime() > 15 * 60 * 1000) ? (
                           <button className="btn btn-ghost btn-sm"
                             title={doc.status === 'FAILED' ? 'Retry processing' : 'Processing seems stuck — re-run it now'}
-                            onClick={async () => { await api(`/api/workspaces/${wid}/documents/${doc.id}/retry`, { method: 'POST' }); mutate(); }}>
+                            onClick={async () => {
+                              setActionError(null);
+                              try {
+                                await api(`/api/workspaces/${wid}/documents/${doc.id}/retry`, { method: 'POST' });
+                                mutate();
+                              } catch (err) {
+                                setActionError(err instanceof Error ? err.message : 'Retry failed.');
+                              }
+                            }}>
                             <RotateCcw size={13} /> Retry
                           </button>
                         ) : null}

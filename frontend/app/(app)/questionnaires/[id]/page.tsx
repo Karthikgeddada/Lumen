@@ -201,7 +201,16 @@ export default function QuestionnaireDetail() {
                   )}
                   {can('EDITOR') ? (
                     <button className="btn btn-ghost btn-sm" style={{ padding: '0 5px', color: 'var(--text-muted)' }}
-                      onClick={async () => { await api(`/api/questions/${question.id}`, { method: 'DELETE' }); mutate(); }}>
+                      title="Delete question"
+                      onClick={async () => {
+                        if (!window.confirm(`Delete this question? “${question.prompt.slice(0, 80)}${question.prompt.length > 80 ? '…' : ''}”`)) return;
+                        try {
+                          await api(`/api/questions/${question.id}`, { method: 'DELETE' });
+                          mutate();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Could not delete the question.');
+                        }
+                      }}>
                       <Trash2 size={13} />
                     </button>
                   ) : null}
