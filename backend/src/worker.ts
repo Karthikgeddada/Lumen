@@ -5,7 +5,7 @@ import { claimJob, completeJob, failJob, requeueStaleJobs, newWorkerId } from '.
 import { processDocument } from './services/processing';
 import { runExtraction } from './services/extract';
 import { draftQuestionnaire } from './services/questionnaire';
-import { dueReports, runReport } from './services/analytics';
+import { dueReports, runReport, ingestForTask } from './services/analytics';
 import { purgeSoftDeletedDocuments } from './services/maintenance';
 
 // Background worker: polls the Postgres job queue and runs document
@@ -45,6 +45,12 @@ async function runJob(type: string, payload: Record<string, unknown>): Promise<v
       return;
     case 'RUN_REPORT':
       await runReport(String(payload.reportId));
+      return;
+    case 'INGEST_ANALYTICS':
+      // AUTO-SYNC: fired whenever an extraction result is verified — reviewed
+      // figures become the observations analytics, covenant tests, reports
+      // and charts all read from.
+      await ingestForTask(String(payload.workspaceId), String(payload.taskId));
       return;
     default:
       logger.warn({ type }, 'unknown job type');

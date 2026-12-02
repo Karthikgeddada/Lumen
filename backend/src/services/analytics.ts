@@ -3,6 +3,7 @@ import { prisma } from '../prisma';
 import { parseNumericValueDetailed } from './normalizer';
 import { runCovenantTests } from './covenants';
 import { ingestConflict, IngestConflict, sameNumber, scaleUnresolved } from './trust';
+import { audit } from '../utils';
 
 // Analytics are derived from actual stored data — extraction results and
 // metric observations — and every value keeps its derivation (REPORTED /
@@ -206,6 +207,75 @@ export async function ingestFromExtraction(
   for (const period of affectedPeriods) {
     void runCovenantTests(workspaceId, entity.id, period).catch(() => {});
   }
+  return { created, refused, conflicts };
+}
+
+// Full auto-ingest path — the extraction→analytics spine. Creates (or finds)
+// the entity the task is named after, ingests its verified results as
+// observations, and surfaces any overwrite conflicts as workspace
+// notifications instead of silently dropping them. Used by BOTH the manual
+// "sync to analytics" route and the automatic INGEST_ANALYTICS worker job
+// that fires whenever a result is verified — extraction results are the
+// single source that analytics, covenant tests, reports and charts read from.
+export async function ingestForTask(
+  workspaceId: string,
+  taskId: string,
+): Promise<{ created: number; refused: number; conflicts: IngestConflict[] }> {
+  const task = await prisma.extractionTask.findUnique({ where: { id: taskId } });
+  if (!task || task.deletedAt) return { created: 0, refused: 0, conflicts: [] };
+
+  // Entity named after the task; created on first ingest.
+  const entity = await prisma.entity.upsert({
+    where: { workspaceId_name: { workspaceId, name: task.name } },
+    create: { workspaceId, name: task.name },
+    update: {},
+  });
+
+  const { created, refused, conflicts } = await ingestFromExtraction(workspaceId, taskId);
+
+  // OVERWRITE GUARD (reporting side): conflicts are never auto-applied —
+  // the workspace is told, a human decides. One unread notification per
+  // task: repeated ingests (each newly verified result) must not spam.
+  if (conflicts.length) {
+    // Per-task link: the notification dedupes per task (not workspace-wide —
+    // two different tasks in conflict both get heard), and lands the user
+    // on the extraction page where the task modal opens.
+    const link = `/extraction?task=${task.id}`;
+    const alreadyNotified = await prisma.notification.findFirst({
+      where: { workspaceId, kind: 'analytics.conflict', link, readAt: null },
+    });
+    if (!alreadyNotified) {
+      const members = await prisma.membership.findMany({
+        where: { workspaceId, deletedAt: null },
+        select: { userId: true },
+      });
+      const sample = conflicts
+        .slice(0, 3)
+        .map((c) => `${c.metric} ${c.period}: stored ${c.existingValue} vs new ${c.newValue}`)
+        .join('; ');
+      if (members.length) {
+        await prisma.notification.createMany({
+          data: members.map((m) => ({
+            userId: m.userId,
+            workspaceId,
+            kind: 'analytics.conflict',
+            title: `${conflicts.length} metric conflict${conflicts.length > 1 ? 's' : ''} during auto-ingest`,
+            body: `${task.name}: ${sample}${conflicts.length > 3 ? '; …' : ''}. Existing figures were kept — resolve in Analytics before re-syncing.`,
+            link,
+          })),
+        });
+      }
+    }
+  }
+
+  await audit({
+    workspaceId,
+    actorId: null, // system: automatic ingest, not a user action
+    action: 'analytics.ingest',
+    targetType: 'extraction_task',
+    targetId: task.id,
+    meta: { created, refused, conflicts: conflicts.length, entity: entity.name },
+  });
   return { created, refused, conflicts };
 }
 

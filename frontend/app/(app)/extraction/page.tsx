@@ -32,7 +32,7 @@ interface IngestConflict {
   existingValue: number; existingDerivation: string; existingSourceDocumentId: string | null;
   newValue: number; newSourceDocumentId: string | null;
 }
-interface IngestResponse { ok: boolean; entityId: string; created: number; refused: number; conflicts: IngestConflict[] }
+interface IngestResponse { ok: boolean; entityId: string | null; created: number; refused: number; conflicts: IngestConflict[] }
 
 interface ExtractField { key: string; label: string; type: 'text' | 'number' | 'currency' | 'percent' | 'date'; description?: string }
 
@@ -338,7 +338,7 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
             <span className={`badge ${task.status === 'COMPLETED' ? 'badge-success' : task.status === 'FAILED' ? 'badge-error' : 'badge-blue'}`}>
               {task.status}
             </span>
-            <span className="card-sub">{task.results.length} values across {task.fields.length} fields</span>
+            <span className="card-sub">{task.results.length} values across {task.fields.length} fields · verified values sync to analytics automatically</span>
             <a className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }}
               href={`${process.env.NEXT_PUBLIC_API_URL}/api/extraction-tasks/${task.id}/export?format=xlsx`}
               target="_blank" rel="noreferrer">
@@ -349,7 +349,7 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
                 const res = await api<IngestResponse>(`/api/extraction-tasks/${task.id}/ingest-analytics`, { method: 'POST' });
                 setIngestConflicts(res?.conflicts?.length ? res.conflicts : []);
               }}>
-                <Sparkles size={13} /> Send to analytics
+                <Sparkles size={13} /> Re-sync analytics
               </button>
             ) : null}
           </div>

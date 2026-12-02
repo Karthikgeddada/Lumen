@@ -6,9 +6,9 @@ import { prisma } from '../prisma';
 import { ApiError, asyncH } from '../middleware/error';
 import { requireAuth, requireWorkspace } from '../middleware/auth';
 import { audit } from '../utils';
-import { enqueue } from '../services/queue';
+import { enqueue, enqueueOnce } from '../services/queue';
 import { runExtraction, suggestFields } from '../services/extract';
-import { ingestFromExtraction } from '../services/analytics';
+import { ingestForTask } from '../services/analytics';
 import { applyScaleResolution, scaleFlags, scaleUnresolved } from '../services/trust';
 
 const router = Router();
@@ -398,6 +398,16 @@ router.patch(
     });
     if (body.status === 'VERIFIED') {
       await audit({ workspaceId: result.task.workspaceId, actorId: req.auth!.userId, action: 'extraction.verified', targetType: 'extraction_result', targetId: result.id });
+      // AUTO-SYNC SPINE: a verified result automatically feeds analytics —
+      // and covenant tests, reports and charts read from those observations.
+      // Fire-and-forget through the queue (deduped, idempotent): the review
+      // response must never fail or wait because of the sync, and the
+      // ingest's own trust rules (scale resolution, overwrite guard) apply
+      // exactly as they do on the manual route.
+      void enqueueOnce('INGEST_ANALYTICS', {
+        workspaceId: result.task.workspaceId,
+        taskId: result.task.id,
+      }).catch(() => {});
     }
     if (body.scaleResolution) {
       await audit({ workspaceId: result.task.workspaceId, actorId: req.auth!.userId, action: 'extraction.scale_resolved', targetType: 'extraction_result', targetId: result.id, meta: { resolution: body.scaleResolution } });
@@ -420,14 +430,16 @@ router.post(
     if (!membership || !['OWNER', 'ADMIN', 'EDITOR'].includes(membership.role)) {
       throw new ApiError(403, 'FORBIDDEN', 'You do not have permission to perform this action.');
     }
-    // Entity named after the task; created on first ingest.
-    const entity = await prisma.entity.upsert({
-      where: { workspaceId_name: { workspaceId: task.workspaceId, name: task.name } },
-      create: { workspaceId: task.workspaceId, name: task.name },
-      update: {},
+    // Manual re-sync: verified results feed analytics as AI-inferred
+    // observations. Runs the same ingestForTask the worker runs on every
+    // verify — idempotent, so this button is a safe re-sync (e.g. after
+    // resolving a conflict or restoring an entity).
+    const { created, refused, conflicts } = await ingestForTask(task.workspaceId, task.id);
+    const entity = await prisma.entity.findFirst({
+      where: { workspaceId: task.workspaceId, name: task.name },
+      select: { id: true },
     });
-    const { created, refused, conflicts } = await ingestFromExtraction(task.workspaceId, task.id);
-    res.json({ ok: true, entityId: entity.id, created, refused, conflicts });
+    res.json({ ok: true, entityId: entity?.id ?? null, created, refused, conflicts });
   }),
 );
 

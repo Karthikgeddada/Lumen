@@ -899,7 +899,7 @@ model AuditEvent {
 // Postgres-backed job queue (workers claim rows with SELECT ... FOR UPDATE SKIP LOCKED)
 model Job {
   id          String    @id @default(cuid())
-  type        String    // PROCESS_DOCUMENT | RUN_EXTRACTION | DRAFT_QUESTIONNAIRE | REFRESH_ANALYTICS
+  type        String    // PROCESS_DOCUMENT | RUN_EXTRACTION | DRAFT_QUESTIONNAIRE | RUN_REPORT | INGEST_ANALYTICS
   payload     Json
   status      JobStatus @default(QUEUED)
   attempts    Int       @default(0)

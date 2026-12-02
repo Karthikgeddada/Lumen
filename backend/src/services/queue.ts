@@ -5,7 +5,12 @@ import { prisma } from '../prisma';
 // Postgres-backed job queue. Workers claim jobs with
 // SELECT … FOR UPDATE SKIP LOCKED — safe with any number of workers.
 
-export type JobType = 'PROCESS_DOCUMENT' | 'RUN_EXTRACTION' | 'DRAFT_QUESTIONNAIRE' | 'RUN_REPORT';
+export type JobType =
+  | 'PROCESS_DOCUMENT'
+  | 'RUN_EXTRACTION'
+  | 'DRAFT_QUESTIONNAIRE'
+  | 'RUN_REPORT'
+  | 'INGEST_ANALYTICS';
 
 export async function enqueue(
   type: JobType,
@@ -25,6 +30,25 @@ export async function enqueue(
     },
   });
   return job.id;
+}
+
+// Enqueue only when no identical job is already queued. Reviewing a task
+// verifies many results in a row — each verify fires the same ingest, and
+// one deduped job waiting in the queue covers every result verified while
+// it waits (ingest is idempotent: upserts, same-value refreshes, conflicts
+// reported, never auto-applied). A job already RUNNING doesn't count — it
+// may have claimed before the latest verify, so a fresh job is correct.
+export async function enqueueOnce(
+  type: JobType,
+  payload: Record<string, unknown>,
+  opts: { delayMs?: number; maxAttempts?: number } = {},
+): Promise<string | null> {
+  const existing = await prisma.job.findFirst({
+    where: { type, status: 'QUEUED', payload: { equals: payload as Prisma.InputJsonValue } },
+    select: { id: true },
+  });
+  if (existing) return null;
+  return enqueue(type, payload, opts);
 }
 
 type RawJob = {
