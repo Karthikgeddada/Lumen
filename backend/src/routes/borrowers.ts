@@ -11,6 +11,7 @@ import { requireAuth, requireWorkspace } from '../middleware/auth';
 import { audit } from '../utils';
 import { computePackage, lastNQuarters, seedPackageItems } from '../services/borrowers';
 import { entityOverview } from '../services/analytics';
+import { purgeOneDocument, purgeLiveDocumentChain } from '../services/maintenance';
 
 const router = Router();
 
@@ -177,6 +178,91 @@ router.post(
       meta: { entityId: body.entityId, name: doc.name, autoFiledTo: data.collectionId ?? null },
     });
     res.json({ ok: true, autoFiledTo: data.collectionId ?? null });
+  }),
+);
+
+// PERMANENT delete of a borrower (?permanent=1): the company, its
+// subsidiaries, their scoped folders and every document inside them (live
+// with version history, and anything sitting in the Trash) are purged from
+// the database AND object storage. Package items, metric observations and
+// covenant definitions cascade with the entity rows; the company's reports
+// are removed with it. The frontend's Cancel/Confirm dialog guards this path.
+router.delete(
+  '/:workspaceId/borrowers/:entityId',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const entity = await entityInWorkspace(req.params.entityId, req.ws!.id);
+    if (req.query.permanent !== '1') {
+      throw new ApiError(400, 'PERMANENT_REQUIRED', 'Companies are deleted permanently — call with ?permanent=1.');
+    }
+
+    // The company and every subsidiary under it (defensive against cycles).
+    const ids: string[] = [];
+    const stack = [entity.id];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (ids.includes(id)) continue;
+      ids.push(id);
+      const kids = await prisma.entity.findMany({ where: { parentId: id }, select: { id: true } });
+      for (const k of kids) stack.push(k.id);
+    }
+
+    // Purge helper for a batch of documents — live docs through their whole
+    // version chain (quota released), Trash rows straight (quota already
+    // released at soft delete). Failures are counted, never silent.
+    let purged = 0;
+    let failed = 0;
+    async function purgeDocs(where: { entityId?: { in: string[] }; collectionId?: { in: string[] } }) {
+      const docs = await prisma.document.findMany({ where, select: { id: true, deletedAt: true } });
+      for (const d of docs) {
+        try {
+          if (d.deletedAt) {
+            const row = await prisma.document.findUnique({ where: { id: d.id }, select: { storageKey: true } });
+            if (await purgeOneDocument(d.id, row?.storageKey ?? null)) purged += 1;
+            else failed += 1;
+          } else {
+            await purgeLiveDocumentChain(d.id); // throws when a row can't be purged
+            purged += 1;
+          }
+        } catch {
+          failed += 1;
+        }
+      }
+    }
+
+    // 1. Documents tagged to any of these companies.
+    await purgeDocs({ entityId: { in: ids } });
+
+    // 2. Their scoped folders — subtree collected, contents purged, folder
+    //    rows deleted last (parentId is SetNull, so order doesn't matter).
+    const roots = await prisma.collection.findMany({ where: { entityId: { in: ids } }, select: { id: true } });
+    const folderIds: string[] = [];
+    const fstack = roots.map((f) => f.id);
+    while (fstack.length) {
+      const id = fstack.pop()!;
+      if (folderIds.includes(id)) continue;
+      folderIds.push(id);
+      const kids = await prisma.collection.findMany({ where: { parentId: id }, select: { id: true } });
+      for (const k of kids) fstack.push(k.id);
+    }
+    if (folderIds.length) await purgeDocs({ collectionId: { in: folderIds } });
+    await prisma.collection.deleteMany({ where: { id: { in: folderIds } } });
+
+    // 3. Detach any survivor documents (Document→Entity is Restrict), remove
+    //    the company's reports (also Restrict), then the entity rows —
+    //    package items, metric observations and covenant definitions cascade.
+    await prisma.document.updateMany({ where: { entityId: { in: ids } }, data: { entityId: null } });
+    await prisma.report.deleteMany({ where: { entityId: { in: ids } } });
+    await prisma.entity.deleteMany({ where: { id: { in: ids } } });
+
+    await audit({
+      workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'entity.purged',
+      targetType: 'entity', targetId: entity.id,
+      meta: { permanent: true, name: entity.name, companies: ids.length, documents: purged, failed },
+      ip: req.ip,
+    });
+    res.json({ ok: true, permanent: true, companies: ids.length, documents: purged, failed });
   }),
 );
 

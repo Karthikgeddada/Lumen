@@ -302,6 +302,39 @@ export default function Library() {
     );
   }
 
+  // Permanent company delete — asks once (Cancel / Confirm), then removes
+  // the company, its subsidiaries, their folders and every document inside
+  // them from the database AND object storage immediately.
+  function confirmDeleteEntity(en: TreeEntity) {
+    setConfirm({
+      title: `Delete company “${en.name}”?`,
+      message: `Do you want to delete this company? “${en.name}”, its subsidiaries, their folders and every document inside them will be permanently deleted from the database immediately — files, versions and analysis included. This cannot be undone.`,
+      confirmLabel: 'Confirm',
+      run: async () => {
+        const res = await api<{ ok: boolean; failed?: number }>(`/api/workspaces/${wid}/borrowers/${en.id}?permanent=1`, { method: 'DELETE' });
+        if (sel.kind === 'entity' && (sel.entityId === en.id || treeData?.entities.some((x) => x.id === sel.entityId && x.parentId === en.id))) setSel({ kind: 'all' });
+        refetchTree();
+        refetchColls();
+        if (res?.failed) window.alert(`${res.failed} document${res.failed === 1 ? '' : 's'} could not be deleted — try again from the Trash.`);
+      },
+    });
+  }
+
+  // The small red trash icon at the end of a company row in the tree.
+  function entityDeleteButton(en: TreeEntity) {
+    if (!can('EDITOR')) return null;
+    return (
+      <button
+        title="Delete company permanently"
+        aria-label={`Delete company ${en.name}`}
+        onClick={(e) => { e.stopPropagation(); confirmDeleteEntity(en); }}
+        style={{ border: 'none', background: 'transparent', color: '#c0392b', cursor: 'pointer', padding: '4px 5px', borderRadius: 6, flexShrink: 0, display: 'flex', alignItems: 'center' }}
+      >
+        <Trash2 size={12} />
+      </button>
+    );
+  }
+
   return (
     <main
       className="content"
@@ -418,10 +451,10 @@ export default function Library() {
             {treeLoading && !treeData ? <LoadingBlock label="Loading companies…" /> : null}
             {(treeData?.entities ?? []).filter((e) => !e.parentId).map((co) => (
               <div key={co.id}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2, ...(isDropTarget(`entity:${co.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }} {...dropProps('entity', co.id)}>
                 <button
                   onClick={() => setSel(sel.kind === 'entity' && sel.entityId === co.id ? { kind: 'all' } : { kind: 'entity', entityId: co.id })}
-                  {...dropProps('entity', co.id)}
-                  style={{ ...rowStyle(sel.kind === 'entity' && sel.entityId === co.id), ...(isDropTarget(`entity:${co.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}
+                  style={{ ...rowStyle(sel.kind === 'entity' && sel.entityId === co.id), width: 'auto', flex: 1, minWidth: 0 }}
                 >
                   <Building2 size={14} color={sel.kind === 'entity' && sel.entityId === co.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
                   <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{co.name}</span>
@@ -439,14 +472,19 @@ export default function Library() {
                     </span>
                   ) : null}
                 </button>
+                {entityDeleteButton(co)}
+                </div>
                 {/* Subsidiaries — indented under their parent */}
                 {(treeData?.entities ?? []).filter((s) => s.parentId === co.id).map((s) => (
-                  <button key={s.id} onClick={() => setSel({ kind: 'entity', entityId: s.id })} {...dropProps('entity', s.id)}
-                    style={{ ...rowStyle(sel.kind === 'entity' && sel.entityId === s.id), paddingLeft: 26, ...(isDropTarget(`entity:${s.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}>
-                    <Building2 size={12} color={sel.kind === 'entity' && sel.entityId === s.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
-                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{s.documentCount}</span>
-                  </button>
+                  <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 2, paddingLeft: 26, ...(isDropTarget(`entity:${s.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }} {...dropProps('entity', s.id)}>
+                    <button onClick={() => setSel({ kind: 'entity', entityId: s.id })}
+                      style={{ ...rowStyle(sel.kind === 'entity' && sel.entityId === s.id), width: 'auto', flex: 1, minWidth: 0 }}>
+                      <Building2 size={12} color={sel.kind === 'entity' && sel.entityId === s.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
+                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{s.documentCount}</span>
+                    </button>
+                    {entityDeleteButton(s)}
+                  </div>
                 ))}
                 {/* Folders scoped to the selected company — period folders first, then custom */}
                 {/* Show this company's folders while the company is selected, or while
