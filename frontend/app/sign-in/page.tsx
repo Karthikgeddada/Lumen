@@ -1,13 +1,22 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../lib/auth';
 import { ErrorBanner, Field } from '../../components/ui';
 
+// useSearchParams needs a Suspense boundary for static prerendering, so the
+// page wraps the real form (same pattern as /register).
 export default function SignIn() {
+  return (
+    <Suspense fallback={null}>
+      <SignInInner />
+    </Suspense>
+  );
+}
+
+function SignInInner() {
   const { signIn } = useAuth();
   const router = useRouter();
   // ?next=/invite/<token> etc. — post-login destination (e.g. an invite link
