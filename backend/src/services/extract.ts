@@ -162,9 +162,21 @@ export async function runExtraction(taskId: string): Promise<void> {
     }
     const discovered = await suggestFields(task.workspaceId, documentIds.slice(0, 3));
     if (!discovered.length) {
+      // Distinguish "documents have no text" (a processing problem — retry)
+      // from "text exists but nothing extractable" (add fields manually).
+      const anyText = await prisma.documentChunk.findFirst({
+        where: { documentId: { in: documentIds }, text: { not: '' } },
+        select: { id: true },
+      });
       await prisma.extractionTask.update({
         where: { id: taskId },
-        data: { status: 'FAILED', error: 'Lumen could not detect extractable fields in these documents. Add fields manually and re-run.', progress: Prisma.DbNull },
+        data: {
+          status: 'FAILED',
+          error: anyText
+            ? 'Lumen could not detect extractable fields in these documents. Add fields manually and re-run.'
+            : 'The selected documents contain no readable text. Retry processing from the Data Room, then re-run.',
+          progress: Prisma.DbNull,
+        },
       });
       return;
     }
@@ -325,15 +337,33 @@ export async function suggestFields(workspaceId: string, documentIds: string[]):
     .map((t) => `${t.title ?? ''}${t.sheet ? ` (sheet ${t.sheet})` : ''}: ${((t.header as string[]) ?? []).join(' | ')}`)
     .join('\n');
 
+  // Content fallback: a document can parse cleanly yet expose no detected
+  // headings or tables (plain prose PDFs, flat spreadsheets, txt uploads).
+  // The chunked text always exists after processing — sample it so
+  // auto-discovery proposes fields from what the document actually says,
+  // not just its skeleton. Without this the prompt arrives empty and a
+  // correctly-cautious model answers "no fields", failing the run.
+  let contentSample = '';
+  if (headings.length === 0 && tables.length === 0) {
+    const chunks = await prisma.documentChunk.findMany({
+      where: { documentId: { in: ids } },
+      take: 50, // creation order = document reading order; ~400 chars each
+      select: { text: true, sheet: true },
+    });
+    contentSample = chunks
+      .map((c) => `${c.sheet ? `[${c.sheet}] ` : ''}${c.text.slice(0, 400)}`)
+      .join('\n---\n');
+  }
+
   const res = await chatJson<{ fields: FieldSpec[] }>([
     {
       role: 'system',
       content:
-        'You propose structured extraction fields for business documents. Only propose fields the document structure actually supports (headings, table columns). Respond with JSON {"fields":[{"key":"snake_case","label":"…","type":"text|number|currency|percent|date","description":"…"}]}. Max 12 fields.',
+        'You propose structured extraction fields for business documents. Only propose fields the document structure actually supports (headings, table columns, or clearly repeating data in the content). Respond with JSON {"fields":[{"key":"snake_case","label":"…","type":"text|number|currency|percent|date","description":"…"}]}. Max 12 fields.',
     },
     {
       role: 'user',
-      content: `Document headings:\n${headings.map((h) => h.text).join('\n')}\n\nTables:\n${tableHint || '(none)'}`,
+      content: `Document headings:\n${headings.map((h) => h.text).join('\n') || '(none)'}\n\nTables:\n${tableHint || '(none)'}${contentSample ? `\n\nContent sample:\n${contentSample}` : ''}`,
     },
   ]);
   // Dedupe by key (the model can repeat itself; ExtractionField has a
