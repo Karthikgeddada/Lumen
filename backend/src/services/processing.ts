@@ -9,6 +9,7 @@ import { parseDocument, SUPPORTED_EXTENSIONS } from './parsers';
 import { chunksFromSections, chunksFromTable } from './chunker';
 import { chatJson, embed, hasAI } from './ai';
 import { estimateTokens } from '../utils';
+import { enqueue } from './queue';
 
 // The full ingestion pipeline, run by the background worker:
 //   1. fetch original file from object storage to a temp file
@@ -18,6 +19,37 @@ import { estimateTokens } from '../utils';
 //   5. generate an AI summary with key facts and figures (grounded)
 //   6. set final status: COMPLETED / NEEDS_REVIEW / FAILED
 // A document is never marked COMPLETED unless its content and chunks exist.
+
+// Extraction gate: after a document reaches a terminal state, resolve any
+// PENDING extraction task waiting on it — start the run when every source
+// document is processed, or fail the task with a clear reason when a source
+// document can never be processed (failed, or needs review).
+async function settlePendingExtractions(workspaceId: string, documentId: string): Promise<void> {
+  const pending = await prisma.extractionTask.findMany({
+    where: { workspaceId, status: 'PENDING', deletedAt: null },
+    select: { id: true, documentIds: true },
+  });
+  for (const t of pending) {
+    const ids = (t.documentIds as string[]) || [];
+    if (!ids.includes(documentId)) continue;
+    const notReady = await prisma.document.findMany({
+      where: { id: { in: ids }, deletedAt: null, status: { notIn: ['COMPLETED', 'FAILED', 'NEEDS_REVIEW'] } },
+      select: { status: true },
+    });
+    if (notReady.length > 0) continue; // still waiting on in-flight documents
+    const blocked = await prisma.document.count({
+      where: { id: { in: ids }, deletedAt: null, status: { in: ['FAILED', 'NEEDS_REVIEW'] } },
+    });
+    if (blocked > 0) {
+      await prisma.extractionTask.update({
+        where: { id: t.id },
+        data: { status: 'FAILED', error: 'A source document could not be processed (failed, or needs review — e.g. scanned). Remove it from the extraction and re-run.' },
+      });
+    } else {
+      await enqueue('RUN_EXTRACTION', { taskId: t.id });
+    }
+  }
+}
 
 export async function processDocument(documentId: string): Promise<void> {
   const doc = await prisma.document.findUnique({
@@ -53,6 +85,11 @@ export async function processDocument(documentId: string): Promise<void> {
           error: 'No extractable text found. This appears to be a scanned/image-only document; OCR is required to process it further.',
         },
       });
+      // Terminal state for this run: pending extractions waiting on this
+      // document can never start — resolve them instead of hanging.
+      await settlePendingExtractions(doc.workspaceId, documentId).catch((e) =>
+        logger.warn({ err: String(e), documentId }, 'pending extraction trigger skipped'),
+      );
       return;
     }
 
@@ -221,9 +258,22 @@ export async function processDocument(documentId: string): Promise<void> {
         link: `/library/${documentId}`,
       },
     });
+
+    // Extraction gate (opt-in model): a PENDING extraction task was created
+    // with at least one document that still had to be processed. This
+    // completion may make its document set fully processed — start the run.
+    // Never let this break document completion — best effort only.
+    await settlePendingExtractions(doc.workspaceId, documentId).catch((e) =>
+      logger.warn({ err: String(e), documentId }, 'pending extraction trigger skipped'),
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Processing failed';
     await prisma.document.update({ where: { id: documentId }, data: { status: 'FAILED', error: message } });
+    // Terminal state for this run: pending extractions waiting on this
+    // document can never start — resolve them instead of hanging.
+    await settlePendingExtractions(doc.workspaceId, documentId).catch((e) =>
+      logger.warn({ err: String(e), documentId }, 'pending extraction trigger skipped'),
+    );
     logger.error({ err, documentId }, 'document processing failed');
     throw err;
   } finally {

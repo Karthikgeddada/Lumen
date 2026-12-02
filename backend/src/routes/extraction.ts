@@ -99,6 +99,24 @@ router.post(
   }),
 );
 
+// AI-suggested fields from a processed document's real structure — used by
+// the "Suggest fields" helper in the create modal (before a task exists).
+router.post(
+  '/workspaces/:workspaceId/extractions/suggest-fields',
+  requireAuth,
+  requireWorkspace('EDITOR'),
+  asyncH(async (req, res) => {
+    const { documentId } = z.object({ documentId: z.string() }).parse(req.body);
+    const doc = await prisma.document.findFirst({
+      where: { id: documentId, workspaceId: req.ws!.id, deletedAt: null, status: 'COMPLETED' },
+      select: { id: true },
+    });
+    if (!doc) throw new ApiError(400, 'NO_DOCUMENT', 'Pick a processed document to suggest fields from.');
+    const fields = await suggestFields(req.ws!.id, [documentId]);
+    res.json({ fields });
+  }),
+);
+
 // Task list
 router.get(
   '/workspaces/:workspaceId/extractions',
@@ -119,7 +137,11 @@ router.get(
   }),
 );
 
-// Create task + fields, enqueue the run.
+// Create task + fields, enqueue the run. Fields are OPTIONAL (auto-discovery
+// runs when none are given). Source documents are the only requirement.
+// Documents still in STORED state (the opt-in extraction model — uploads are
+// never auto-processed) are accepted: their processing is enqueued here and
+// the extraction run fires automatically once every document is ready.
 router.post(
   '/workspaces/:workspaceId/extractions',
   requireAuth,
@@ -136,34 +158,48 @@ router.post(
           type: z.enum(['text', 'number', 'currency', 'percent', 'date']).default('text'),
           description: z.string().trim().max(300).optional(),
           isCustom: z.boolean().optional().default(false),
-        })).min(1).max(40),
+        })).max(40).default([]),
       })
       .parse(req.body);
 
-    const validDocs = await prisma.document.findMany({
-      where: { id: { in: body.documentIds }, workspaceId: req.ws!.id, deletedAt: null, status: 'COMPLETED' },
-      select: { id: true },
+    // Blank field rows are dropped, not rejected — the form allows empty
+    // placeholders while typing.
+    const fields = body.fields.filter((f) => f.label.trim().length > 0);
+
+    const docs = await prisma.document.findMany({
+      where: { id: { in: body.documentIds }, workspaceId: req.ws!.id, deletedAt: null, status: { in: ['COMPLETED', 'STORED'] } },
+      select: { id: true, status: true },
     });
-    if (!validDocs.length) throw new ApiError(400, 'NO_DOCUMENTS', 'Select at least one processed document.');
+    if (!docs.length) throw new ApiError(400, 'NO_DOCUMENTS', 'Select at least one document (processed, or stored and ready to process).');
+    const storedIds = docs.filter((d) => d.status === 'STORED').map((d) => d.id);
 
     const task = await prisma.extractionTask.create({
       data: {
         workspaceId: req.ws!.id,
         name: body.name,
         templateId: body.templateId ?? null,
-        documentIds: validDocs.map((d) => d.id),
+        documentIds: docs.map((d) => d.id),
         createdById: req.auth!.userId,
         fields: {
-          create: body.fields.map((f, i) => ({
+          create: fields.map((f, i) => ({
             key: f.key, label: f.label, type: f.type, description: f.description, order: i, isCustom: f.isCustom ?? false,
           })),
         },
       },
       include: { fields: true },
     });
-    await enqueue('RUN_EXTRACTION', { taskId: task.id });
-    await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'extraction.run', targetType: 'extraction_task', targetId: task.id, meta: { name: task.name } });
-    res.status(201).json({ task });
+
+    if (storedIds.length) {
+      // Under the opt-in model, choosing a Stored document in an extraction
+      // IS the user asking for it to be processed. Processing jobs run
+      // first; the run itself is deferred until every document completes
+      // (processing.ts triggers pending extractions on completion).
+      for (const id of storedIds) await enqueue('PROCESS_DOCUMENT', { documentId: id });
+    } else {
+      await enqueue('RUN_EXTRACTION', { taskId: task.id });
+    }
+    await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'extraction.run', targetType: 'extraction_task', targetId: task.id, meta: { name: task.name, autoProcess: storedIds.length || undefined } });
+    res.status(201).json({ task, processingFirst: storedIds.length });
   }),
 );
 
@@ -266,7 +302,7 @@ router.post(
       throw new ApiError(403, 'FORBIDDEN', 'You do not have permission to perform this action.');
     }
     const { documentId } = z.object({ documentId: z.string() }).parse(req.body);
-    const fields = await suggestFields(task.workspaceId, documentId);
+    const fields = await suggestFields(task.workspaceId, [documentId]);
     res.json({ fields });
   }),
 );

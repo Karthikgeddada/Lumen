@@ -142,8 +142,16 @@ function CreateExtraction({ open, onClose, workspaceId, canEdit, onCreated }: {
 
   const { data: tplData } = useSWR(open && workspaceId ? `tpl-${workspaceId}` : null,
     () => api<{ templates: Template[] }>(`/api/workspaces/${workspaceId}/extractions/templates`));
+  // Both processed and Stored documents can be selected — a Stored pick is
+  // processed first (that's the user asking for it), and the extraction run
+  // starts automatically once every selected document is ready.
   const { data: docData } = useSWR(open && workspaceId ? `docs-${workspaceId}-done` : null,
     () => api<{ documents: Doc[] }>(`/api/workspaces/${workspaceId}/documents?status=COMPLETED`));
+  const { data: storedData } = useSWR(open && workspaceId ? `docs-${workspaceId}-stored` : null,
+    () => api<{ documents: Doc[] }>(`/api/workspaces/${workspaceId}/documents?status=STORED`));
+  const [suggestDoc, setSuggestDoc] = useState('');
+  const [suggestBusy, setSuggestBusy] = useState(false);
+  const allDocs = [...(docData?.documents ?? []), ...(storedData?.documents ?? [])];
 
   function useTemplate(t: Template) {
     setName(t.name);
@@ -187,17 +195,18 @@ function CreateExtraction({ open, onClose, workspaceId, canEdit, onCreated }: {
           </div>
         ) : null}
 
-        <Field label="Source documents" hint="Only processed documents can be extracted.">
+        <Field label="Source documents" hint="Stored documents are fine — they're processed first, and the extraction starts automatically when they're ready.">
           <div className="card" style={{ maxHeight: 180, overflowY: 'auto', padding: 6 }}>
-            {(docData?.documents ?? []).length === 0 ? (
+            {allDocs.length === 0 ? (
               <div style={{ padding: 14, fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
-                No processed documents yet — upload some first.
+                No documents yet — upload some in the Data Room first.
               </div>
-            ) : docData!.documents.map((d) => (
+            ) : allDocs.map((d) => (
               <label key={d.id} className="nav-item" style={{ cursor: 'pointer' }}>
                 <input type="checkbox" checked={docIds.includes(d.id)} style={{ accentColor: 'var(--blue)' }}
                   onChange={(e) => setDocIds(e.target.checked ? [...docIds, d.id] : docIds.filter((x) => x !== d.id))} />
                 <span style={{ flex: 1, fontSize: 13 }}>{d.name}</span>
+                {d.status === 'STORED' ? <span className="badge badge-neutral">Stored — processed first</span> : null}
               </label>
             ))}
           </div>
@@ -205,41 +214,81 @@ function CreateExtraction({ open, onClose, workspaceId, canEdit, onCreated }: {
 
         <div>
           <div className="nav-label" style={{ padding: 0, marginBottom: 6 }}>Fields to extract ({fields.length})</div>
-          {fields.length === 0 ? (
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '8px 0' }}>
-              No fields yet — start from a template above, or add your own below.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '0 0 8px', lineHeight: 1.5 }}>
+            Optional — the documents are the only requirement. Leave this empty and Lumen decides what's extractable;
+            anything a document doesn't contain comes back as “Not found”, never a failure.
+          </div>
+          {fields.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {fields.map((f, i) => (
-                <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <input className="input" style={{ flex: 1.4 }} placeholder="Label" value={f.label}
-                    onChange={(e) => setFields(fields.map((x, j) => j === i ? { ...x, label: e.target.value } : x))} />
-                  <select className="select" style={{ width: 110 }} value={f.type}
-                    onChange={(e) => setFields(fields.map((x, j) => j === i ? { ...x, type: e.target.value as ExtractField['type'] } : x))}>
-                    <option value="text">Text</option>
-                    <option value="number">Number</option>
-                    <option value="currency">Currency</option>
-                    <option value="percent">Percent</option>
-                    <option value="date">Date</option>
-                  </select>
-                  <button className="btn btn-ghost btn-sm" style={{ padding: '0 6px' }}
-                    onClick={() => setFields(fields.filter((_, j) => j !== i))}>×</button>
+                <div key={i} className="card" style={{ padding: 10, boxShadow: 'none', background: 'var(--sunken)' }}>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <input className="input" style={{ flex: 1.4 }} placeholder="Label (e.g. Interest rate)" value={f.label}
+                      onChange={(e) => setFields(fields.map((x, j) => j === i ? { ...x, label: e.target.value } : x))} />
+                    <select className="select" style={{ width: 110 }} value={f.type}
+                      onChange={(e) => setFields(fields.map((x, j) => j === i ? { ...x, type: e.target.value as ExtractField['type'] } : x))}>
+                      <option value="text">Text</option>
+                      <option value="number">Number</option>
+                      <option value="currency">Currency</option>
+                      <option value="percent">Percent</option>
+                      <option value="date">Date</option>
+                    </select>
+                    <button className="btn btn-ghost btn-sm" style={{ padding: '0 6px' }}
+                      onClick={() => setFields(fields.filter((_, j) => j !== i))}>×</button>
+                  </div>
+                  <input className="input" style={{ marginTop: 6, fontSize: 12.5 }}
+                    placeholder="Hint (optional) — how to find it, e.g. “the all-in rate in the pricing grid”"
+                    value={f.description ?? ''}
+                    onChange={(e) => setFields(fields.map((x, j) => j === i ? { ...x, description: e.target.value || undefined } : x))} />
                 </div>
               ))}
             </div>
-          )}
-          <button className="btn btn-secondary btn-sm" style={{ marginTop: 8 }}
-            onClick={() => setFields([...fields, { key: `field_${Date.now()}`, label: '', type: 'text' }])}>
-            <Plus size={13} /> Add field
-          </button>
+          ) : null}
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button className="btn btn-secondary btn-sm"
+              onClick={() => setFields([...fields, { key: `field_${Date.now()}`, label: '', type: 'text' }])}>
+              <Plus size={13} /> Add field
+            </button>
+            {allDocs.some((d) => d.status === 'COMPLETED') ? (
+              <>
+                <select className="select" style={{ width: 'auto', maxWidth: 260, fontSize: 12.5 }} value={suggestDoc}
+                  onChange={(e) => setSuggestDoc(e.target.value)}>
+                  <option value="">Suggest fields from…</option>
+                  {allDocs.filter((d) => d.status === 'COMPLETED').map((d) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </select>
+                <button className="btn btn-secondary btn-sm" disabled={!suggestDoc || suggestBusy}
+                  onClick={async () => {
+                    setSuggestBusy(true); setError(null);
+                    try {
+                      const res = await api<{ fields: ExtractField[] }>(`/api/workspaces/${workspaceId}/extractions/suggest-fields`, {
+                        method: 'POST',
+                        body: { documentId: suggestDoc },
+                      });
+                      const existing = new Set(fields.map((f) => f.label.trim().toLowerCase()));
+                      const fresh = res.fields
+                        .filter((f) => !existing.has(f.label.trim().toLowerCase()))
+                        .map((f) => ({ key: f.key, label: f.label, type: f.type as ExtractField['type'], description: f.description }));
+                      setFields([...fields, ...fresh]);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not suggest fields.');
+                    } finally {
+                      setSuggestBusy(false);
+                    }
+                  }}>
+                  <Sparkles size={13} /> {suggestBusy ? 'Thinking…' : 'Suggest'}
+                </button>
+              </>
+            ) : null}
+          </div>
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
           <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" onClick={create}
-            disabled={busy || !name.trim() || fields.length === 0 || fields.some((f) => !f.label.trim()) || docIds.length === 0}>
-            {busy ? 'Starting…' : <><Play size={14} /> Run extraction</>}
+            disabled={busy || !name.trim() || docIds.length === 0}>
+            {busy ? 'Starting…' : <><Play size={14} /> {fields.length ? 'Run extraction' : 'Run — auto-detect fields'}</>}
           </button>
         </div>
       </div>

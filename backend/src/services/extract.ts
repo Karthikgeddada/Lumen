@@ -38,9 +38,45 @@ export async function runExtraction(taskId: string): Promise<void> {
     return;
   }
 
+  const documentIds = (task.documentIds as string[]) || [];
+
+  // Fields are OPTIONAL. A task created with none runs auto-discovery: the
+  // AI proposes fields from the documents' actual headings and table
+  // structure, they are saved on the task, and extraction proceeds. A field
+  // the documents don't contain still comes back as MISSING — never a
+  // failure.
+  if (task.fields.length === 0) {
+    if (documentIds.length === 0) {
+      await prisma.extractionTask.update({
+        where: { id: taskId },
+        data: { status: 'FAILED', error: 'No source documents selected.' },
+      });
+      return;
+    }
+    const discovered = await suggestFields(task.workspaceId, documentIds.slice(0, 3));
+    if (!discovered.length) {
+      await prisma.extractionTask.update({
+        where: { id: taskId },
+        data: { status: 'FAILED', error: 'Lumen could not detect extractable fields in these documents. Add fields manually and re-run.' },
+      });
+      return;
+    }
+    await prisma.extractionField.createMany({
+      data: discovered.map((f, i) => ({
+        taskId,
+        key: f.key,
+        label: f.label,
+        type: ['text', 'number', 'currency', 'percent', 'date'].includes(f.type) ? f.type : 'text',
+        description: f.description,
+        order: i,
+        isCustom: true,
+      })),
+    });
+    task.fields = await prisma.extractionField.findMany({ where: { taskId }, orderBy: { order: 'asc' } });
+  }
+
   await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'RUNNING', error: null } });
 
-  const documentIds = (task.documentIds as string[]) || [];
   try {
     for (const field of task.fields) {
       // Previous results for this field are replaced on re-run.
@@ -144,18 +180,22 @@ export async function runExtraction(taskId: string): Promise<void> {
   }
 }
 
-// AI-suggested fields grounded in a document's actual headings and tables.
-export async function suggestFields(workspaceId: string, documentId: string): Promise<FieldSpec[]> {
+// AI-suggested fields grounded in documents' actual headings and tables.
+// Accepts one or more processed documents (up to 3 — discovery merges their
+// structure and dedupes); used both by auto-discovery (0-field tasks) and
+// the "Suggest fields" helper in the create modal.
+export async function suggestFields(workspaceId: string, documentIds: string[]): Promise<FieldSpec[]> {
   if (!hasAI()) throw new Error(aiUnavailableMessage());
 
+  const ids = documentIds.slice(0, 3);
   const headings = await prisma.documentSection.findMany({
-    where: { documentId, kind: 'HEADING' },
+    where: { documentId: { in: ids }, kind: 'HEADING' },
     orderBy: { order: 'asc' },
     take: 120,
     select: { text: true },
   });
   const tables = await prisma.documentTable.findMany({
-    where: { documentId },
+    where: { documentId: { in: ids } },
     take: 30,
     select: { title: true, sheet: true, header: true },
   });
@@ -174,5 +214,16 @@ export async function suggestFields(workspaceId: string, documentId: string): Pr
       content: `Document headings:\n${headings.map((h) => h.text).join('\n')}\n\nTables:\n${tableHint || '(none)'}`,
     },
   ]);
-  return (res?.fields ?? []).slice(0, 12).filter((f) => f.key && f.label);
+  // Dedupe by key (the model can repeat itself; ExtractionField has a
+  // unique (taskId, key) constraint) and cap the list.
+  const seen = new Set<string>();
+  const out: FieldSpec[] = [];
+  for (const f of res?.fields ?? []) {
+    const k = (f.key ?? '').trim().toLowerCase();
+    if (!k || !f.label?.trim() || seen.has(k)) continue;
+    seen.add(k);
+    out.push(f);
+    if (out.length >= 12) break;
+  }
+  return out;
 }
