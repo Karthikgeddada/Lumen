@@ -10,7 +10,19 @@ export function hasAI(): boolean {
 }
 
 export function aiUnavailableMessage(): string {
-  return 'The AI provider is not configured on this deployment. Set AI_PROVIDER_API_KEY (and optionally AI_BASE_URL / AI_CHAT_MODEL) on the backend to enable AI features.';
+  return 'The AI provider is not configured on this deployment. Set AI_PROVIDER_API_KEY (an OpenRouter key by default — openrouter.ai/keys) to enable AI features.';
+}
+
+// Provider headers. HTTP-Referer / X-Title are OpenRouter attribution headers
+// (they label the app on OpenRouter dashboards); every other OpenAI-compatible
+// provider ignores them, so they are always sent.
+function aiHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${config.ai.apiKey}`,
+    'HTTP-Referer': config.frontendUrl,
+    'X-Title': 'Lumen',
+  };
 }
 
 // Every provider call is time-capped (default 60 s, AI_TIMEOUT_MS): a hung
@@ -30,10 +42,7 @@ async function post(path: string, body: unknown, signal?: AbortSignal) {
   try {
     res = await fetch(`${config.ai.baseUrl}${path}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.ai.apiKey}`,
-      },
+      headers: aiHeaders(),
       body: JSON.stringify(body),
       signal: signal ?? AbortSignal.timeout(config.ai.timeoutMs),
     });
@@ -119,10 +128,7 @@ export async function embed(texts: string[]): Promise<number[][]> {
   try {
     res = await fetch(`${base}/embeddings`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.ai.apiKey}`,
-      },
+      headers: aiHeaders(),
       body: JSON.stringify({ model: config.ai.embeddingModel, input }),
       signal: AbortSignal.timeout(config.ai.timeoutMs),
     });

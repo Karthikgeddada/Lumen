@@ -147,6 +147,7 @@ export async function draftQuestionnaire(questionnaireId: string): Promise<void>
         draftAnswer: draft,
         confidence,
         status,
+        comment: status === 'MISSING' ? 'No supporting evidence found in workspace documents.' : undefined,
       },
       update: {
         draftAnswer: draft,

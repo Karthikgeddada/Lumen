@@ -49,6 +49,7 @@ export default function Extraction() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
 
   const { data, isLoading, mutate } = useSWR(
     wid ? `ext-${wid}` : null,
@@ -60,13 +61,17 @@ export default function Extraction() {
     <main className="content">
       <div className="page-head">
         <div>
-          <div className="page-title">Data Extraction</div>
+          <div className="page-title">Extraction & Review</div>
           <div className="page-desc">Turn borrower documents into structured, citable financial data — every value with its source page, sheet, or cell.</div>
         </div>
         <button className="btn btn-primary" onClick={() => setCreateOpen(true)} disabled={!can('EDITOR')}>
           <Plus size={15} /> New extraction
         </button>
       </div>
+
+      {listError ? (
+        <div style={{ marginBottom: 12 }}><ErrorBanner message={listError} /></div>
+      ) : null}
 
       {isLoading ? <LoadingBlock /> : !data || data.tasks.length === 0 ? (
         <div className="card">
@@ -101,11 +106,28 @@ export default function Extraction() {
                       {can('EDITOR') ? (
                         <>
                           <button className="btn btn-ghost btn-sm" title="Re-run"
-                            onClick={async () => { await api(`/api/extraction-tasks/${t.id}/rerun`, { method: 'POST' }); mutate(); }}>
+                            onClick={async () => {
+                              setListError(null);
+                              try {
+                                await api(`/api/extraction-tasks/${t.id}/rerun`, { method: 'POST' });
+                                mutate();
+                              } catch (err) {
+                                setListError(err instanceof Error ? err.message : 'Re-run failed.');
+                              }
+                            }}>
                             <RotateCcw size={13} />
                           </button>
                           <button className="btn btn-ghost btn-sm" title="Delete"
-                            onClick={async () => { await api(`/api/extraction-tasks/${t.id}`, { method: 'DELETE' }); mutate(); }}>
+                            onClick={async () => {
+                              if (!window.confirm(`Delete extraction "${t.name}"? Its fields and results are removed. This cannot be undone.`)) return;
+                              setListError(null);
+                              try {
+                                await api(`/api/extraction-tasks/${t.id}`, { method: 'DELETE' });
+                                mutate();
+                              } catch (err) {
+                                setListError(err instanceof Error ? err.message : 'Delete failed.');
+                              }
+                            }}>
                             <Trash2 size={13} />
                           </button>
                         </>

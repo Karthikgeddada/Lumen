@@ -7,7 +7,7 @@ import useSWR from 'swr';
 import { FileSpreadsheet, Plus, Upload, ArrowRight, Trash2 } from 'lucide-react';
 import { api } from '../../../lib/api';
 import { useWorkspace } from '../../../lib/workspace';
-import { EmptyState, Field, LoadingBlock, Modal, formatDate, timeAgo } from '../../../components/ui';
+import { EmptyState, ErrorBanner, Field, LoadingBlock, Modal, formatDate, timeAgo } from '../../../components/ui';
 
 interface Q {
   id: string; title: string; description: string | null; status: string; source: string;
@@ -31,6 +31,7 @@ export default function Questionnaires() {
   const [description, setDescription] = useState('');
   const [docIds, setDocIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const { data, isLoading, mutate } = useSWR(
     wid ? `q-${wid}` : null,
@@ -43,7 +44,7 @@ export default function Questionnaires() {
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
+    setBusy(true); setError(null);
     try {
       const res = await api<{ questionnaire: { id: string } }>(`/api/workspaces/${wid}/questionnaires`, {
         method: 'POST', body: { title, description, documentIds: docIds },
@@ -51,6 +52,8 @@ export default function Questionnaires() {
       setCreateOpen(false);
       setTitle(''); setDescription(''); setDocIds([]);
       router.push(`/questionnaires/${res.questionnaire.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create the questionnaire.');
     } finally {
       setBusy(false);
     }
@@ -112,8 +115,12 @@ export default function Questionnaires() {
                         <button className="btn btn-ghost btn-sm" title="Delete questionnaire" style={{ color: '#c0392b' }}
                           onClick={async () => {
                             if (!window.confirm(`Delete questionnaire "${q.title}"? Its questions and answers are removed. This cannot be undone.`)) return;
-                            await api(`/api/questionnaires/${q.id}`, { method: 'DELETE' });
-                            mutate();
+                            try {
+                              await api(`/api/questionnaires/${q.id}`, { method: 'DELETE' });
+                              mutate();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Delete failed.');
+                            }
                           }}>
                           <Trash2 size={13} /> Delete
                         </button>
@@ -128,6 +135,7 @@ export default function Questionnaires() {
       )}
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="New questionnaire">
+        <ErrorBanner message={error} />
         <form onSubmit={create} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <Field label="Title">
             <input className="input" required maxLength={140} value={title} onChange={(e) => setTitle(e.target.value)}

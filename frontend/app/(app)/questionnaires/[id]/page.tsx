@@ -7,7 +7,7 @@ import useSWR from 'swr';
 import {
   ArrowLeft, Plus, Upload, Download, Sparkles, Trash2, Check, X, AlertTriangle, FileSpreadsheet, Library,
 } from 'lucide-react';
-import { api, API_BASE } from '../../../../lib/api';
+import { api } from '../../../../lib/api';
 import { useWorkspace } from '../../../../lib/workspace';
 import {
   Confidence, EmptyState, ErrorBanner, Field, LoadingBlock, Modal, timeAgo,
@@ -86,8 +86,32 @@ export default function QuestionnaireDetail() {
   }
 
   async function review(answerId: string, status: string, finalAnswer?: string) {
-    await api(`/api/answers/${answerId}`, { method: 'PATCH', body: { status, ...(finalAnswer !== undefined ? { finalAnswer } : {}) } });
-    mutate();
+    try {
+      await api(`/api/answers/${answerId}`, { method: 'PATCH', body: { status, ...(finalAnswer !== undefined ? { finalAnswer } : {}) } });
+      mutate();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update the answer.');
+    }
+  }
+
+  // Authorized download via the API client (Bearer header) — a plain link to
+  // the API URL would send no Authorization header and always 401.
+  const [exporting, setExporting] = useState(false);
+  async function exportXlsx() {
+    setExporting(true);
+    try {
+      const blob = await api<Blob>(`/api/questionnaires/${id}/export`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${q?.title || 'questionnaire'}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setExporting(false);
+    }
   }
 
   if (isLoading) return <main className="content"><LoadingBlock /></main>;
@@ -116,9 +140,9 @@ export default function QuestionnaireDetail() {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
-          <a className="btn btn-secondary" href={`${API_BASE}/api/questionnaires/${id}/export`} target="_blank" rel="noreferrer">
-            <Download size={14} /> Export
-          </a>
+          <button className="btn btn-secondary" onClick={exportXlsx} disabled={exporting}>
+            <Download size={14} /> {exporting ? 'Exporting…' : 'Export'}
+          </button>
           {can('EDITOR') ? (
             <>
               <button className="btn btn-secondary" onClick={() => { setScopeIds(q.documentIds ?? []); setScopeOpen(true); }} title="Choose which data-room documents the AI may answer from">
@@ -303,10 +327,11 @@ function AddQuestionModal({ open, onClose, questionnaireId, onAdded }: {
   const [options, setOptions] = useState('');
   const [required, setRequired] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
+    setBusy(true); setError(null);
     try {
       await api(`/api/questionnaires/${questionnaireId}/questions`, {
         method: 'POST',
@@ -319,6 +344,8 @@ function AddQuestionModal({ open, onClose, questionnaireId, onAdded }: {
       });
       setPrompt(''); setOptions('');
       onAdded();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not add the question.');
     } finally {
       setBusy(false);
     }
@@ -326,6 +353,7 @@ function AddQuestionModal({ open, onClose, questionnaireId, onAdded }: {
 
   return (
     <Modal open={open} onClose={onClose} title="Add question">
+      <ErrorBanner message={error} />
       <form onSubmit={add} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           <Field label="Section">

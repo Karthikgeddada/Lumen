@@ -60,11 +60,11 @@ services:
       - key: STORAGE_SECRET_KEY
         sync: false # Supabase Storage → S3 access keys
       - key: AI_PROVIDER_API_KEY
-        sync: false
+        sync: false # OpenRouter key (openrouter.ai/keys) — set in the Environment tab
       - key: AI_BASE_URL
-        sync: false
+        sync: false # defaults to https://openrouter.ai/api/v1 (set only to use another provider)
       - key: AI_CHAT_MODEL
-        sync: false
+        sync: false # defaults to openai/gpt-4o-mini (OpenRouter model slug)
       - key: AI_EMBEDDING_BASE_URL
         value: local # run an open-source embedding model in-process — no API/key needed (OpenRouter has no embeddings endpoint)
       - key: AI_EMBEDDING_MODEL

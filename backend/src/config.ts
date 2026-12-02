@@ -3,6 +3,12 @@ dotenv.config();
 
 const num = (v: string | undefined, d: number) => (v ? parseInt(v, 10) : d);
 
+// LLM provider: OpenRouter by default (https://openrouter.ai — one key, every
+// model). Any OpenAI-compatible provider works too: set AI_BASE_URL +
+// AI_CHAT_MODEL. OpenRouter models are slugged, e.g. openai/gpt-4o-mini,
+// anthropic/claude-3.5-sonnet, google/gemini-2.0-flash-001.
+const aiBaseUrl = process.env.AI_BASE_URL || 'https://openrouter.ai/api/v1';
+
 const databaseUrl = process.env.DATABASE_URL || '';
 const authSecret = process.env.AUTH_SECRET || '';
 
@@ -33,11 +39,15 @@ export const config = {
 
   ai: {
     apiKey: process.env.AI_PROVIDER_API_KEY || '',
-    baseUrl: process.env.AI_BASE_URL || 'https://api.openai.com/v1',
-    chatModel: process.env.AI_CHAT_MODEL || 'gpt-4o-mini',
-    // 'local' = run an open-source embedding model in-process (transformers.js)
-    embeddingBaseUrl: process.env.AI_EMBEDDING_BASE_URL || '',
-    embeddingModel: process.env.AI_EMBEDDING_MODEL || 'text-embedding-3-small',
+    baseUrl: aiBaseUrl,
+    chatModel: process.env.AI_CHAT_MODEL || 'openai/gpt-4o-mini',
+    // 'local' = run an open-source embedding model in-process (transformers.js).
+    // OpenRouter serves no embeddings endpoint, so with the OpenRouter default
+    // base URL the app automatically falls back to the local model — semantic
+    // retrieval works out of the box, with zero extra API cost.
+    embeddingBaseUrl:
+      process.env.AI_EMBEDDING_BASE_URL || (aiBaseUrl.includes('openrouter') ? 'local' : ''),
+    embeddingModel: process.env.AI_EMBEDDING_MODEL || 'Xenova/all-MiniLM-L6-v2',
     // Every provider HTTP call aborts after this long (default 60 s) so a hung
     // upstream can never pin an API request or a worker job.
     timeoutMs: num(process.env.AI_TIMEOUT_MS, 60_000),
