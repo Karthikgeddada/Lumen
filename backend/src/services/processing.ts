@@ -5,7 +5,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../prisma';
 import { logger } from '../logger';
 import { getObject } from './storage';
-import { parseDocument } from './parsers';
+import { parseDocument, SUPPORTED_EXTENSIONS } from './parsers';
 import { chunksFromSections, chunksFromTable } from './chunker';
 import { chatJson, embed, hasAI } from './ai';
 import { estimateTokens } from '../utils';
@@ -25,6 +25,14 @@ export async function processDocument(documentId: string): Promise<void> {
     include: { workspace: { select: { id: true, storageUsedBytes: true } } },
   });
   if (!doc || doc.deletedAt) return;
+
+  // Any-format Data Room: files whose type has no parser are stored as-is.
+  // Mark them STORED instead of looping them through retries as FAILED —
+  // this also short-circuits any stray PROCESS_DOCUMENT job for such a doc.
+  if (!SUPPORTED_EXTENSIONS.includes(doc.fileType)) {
+    await prisma.document.update({ where: { id: documentId }, data: { status: 'STORED', error: null } });
+    return;
+  }
 
   await prisma.document.update({ where: { id: documentId }, data: { status: 'PROCESSING', error: null } });
 

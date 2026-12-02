@@ -36,6 +36,7 @@ enum DocumentStatus {
   PROCESSING
   COMPLETED
   NEEDS_REVIEW
+  STORED
   FAILED
 }
 

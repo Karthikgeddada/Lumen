@@ -83,7 +83,9 @@ function suggestEntity(doc: Doc, entities: TreeEntity[]): TreeEntity | null {
   return null;
 }
 
-const ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt';
+// The Data Room accepts ANY file format — it's a place where data is stored.
+// Formats Lumen can parse (PDF/DOC(X)/XLS(X)/CSV/TXT) are processed as usual;
+// every other file type is kept as-is with status STORED.
 
 // Rows per page in the documents table. The backend caps `limit` at 100.
 const PAGE_SIZE = 50;
@@ -312,10 +314,7 @@ export default function Library() {
       onDrop={(e) => {
         if (!Array.from(e.dataTransfer.types).includes('Files')) return;
         e.preventDefault(); setFileDrag(false);
-        const files = Array.from(e.dataTransfer.files).filter((f) => {
-          const ext = f.name.split('.').pop()?.toLowerCase() ?? '';
-          return ACCEPT.split(',').includes(`.${ext}`);
-        });
+        const files = Array.from(e.dataTransfer.files);
         if (!files.length) return;
         setDroppedFiles(files.slice(0, 20));
         setUploadOpen(true);
@@ -1267,9 +1266,25 @@ function UploadModal({ open, onClose, workspaceId, collections, defaultCollectio
       {result ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {result.documents.length ? (
-            <div className="badge badge-success" style={{ alignSelf: 'flex-start' }}>
-              {result.documents.length} uploaded — processing started
-            </div>
+            (() => {
+              const stored = result.documents.filter((d) => d.status === 'STORED').length;
+              const processing = result.documents.length - stored;
+              return (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {processing ? (
+                    <span className="badge badge-success">{processing} uploaded — processing started</span>
+                  ) : null}
+                  {stored ? (
+                    <span
+                      className="badge badge-neutral"
+                      title="Lumen doesn't extract text from these formats — the files are kept as-is and stay downloadable"
+                    >
+                      {stored} stored as-is — no text extraction for this format
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })()
           ) : (
             <div className="badge badge-warning" style={{ alignSelf: 'flex-start' }}>
               Nothing was uploaded — see the skipped files below
@@ -1295,7 +1310,8 @@ function UploadModal({ open, onClose, workspaceId, collections, defaultCollectio
           ) : null}
           <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
             Documents appear in the library as “Queued”, then “Processing” while Lumen parses text,
-            tables and structure. You'll be notified when each one is ready.
+            tables and structure — you'll be notified when each one is ready. Files in formats Lumen
+            can't parse are simply stored as-is (badge “Stored”) and stay downloadable.
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button className="btn btn-secondary" onClick={onClose}>Close</button>
@@ -1315,9 +1331,9 @@ function UploadModal({ open, onClose, workspaceId, collections, defaultCollectio
             <Upload size={22} color="var(--text-muted)" style={{ marginBottom: 10 }} />
             <div style={{ fontSize: 14, fontWeight: 600 }}>Drag files here or click to browse</div>
             <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 5 }}>
-              PDF, DOC, DOCX, XLS, XLSX, CSV, TXT — up to 20 files, 50 MB each
+              Any file type — PDF, Word, Excel, images, ZIP, anything · up to 20 files, 50 MB each
             </div>
-            <input ref={inputRef} type="file" multiple accept={ACCEPT} hidden
+            <input ref={inputRef} type="file" multiple hidden
               onChange={(e) => addFiles(e.target.files)} />
           </div>
 
@@ -1382,7 +1398,6 @@ interface ImportPreview {
   rejected: { file: string; reason: string }[];
 }
 
-const IMPORT_EXTS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt'];
 const IMPORT_MAX_FILES = 200;
 
 function ImportFolderModal({ open, onClose, workspaceId, entities, collections, resumeBatchId, onDone }: {
@@ -1419,12 +1434,11 @@ function ImportFolderModal({ open, onClose, workspaceId, entities, collections, 
 
   function onPick(list: FileList | null) {
     if (!list) return;
-    const out: { file: File; path: string }[] = [];
-    for (const f of Array.from(list)) {
-      const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-      const ext = rel.slice(rel.lastIndexOf('.') + 1).toLowerCase();
-      if (IMPORT_EXTS.includes(ext)) out.push({ file: f, path: rel });
-    }
+    // Any file type is accepted — formats without a parser are stored as-is.
+    const out = Array.from(list).map((f) => ({
+      file: f,
+      path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
+    }));
     setPicked(out.slice(0, IMPORT_MAX_FILES));
   }
 
@@ -1536,7 +1550,7 @@ function ImportFolderModal({ open, onClose, workspaceId, entities, collections, 
             <FolderOpen size={22} color="var(--text-muted)" style={{ marginBottom: 10 }} />
             <div style={{ fontSize: 13.5 }}>Pick a folder to import — its subfolders become Data Room folders.</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
-              PDF, DOC, DOCX, XLS, XLSX, CSV, TXT · up to {IMPORT_MAX_FILES} files · duplicates are skipped
+              Any file type · up to {IMPORT_MAX_FILES} files · duplicates are skipped
             </div>
           </div>
           {picked.length ? (

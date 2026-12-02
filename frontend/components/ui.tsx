@@ -67,18 +67,19 @@ export function Field({ label, hint, error, children }: {
   );
 }
 
-const DOC_STATUS: Record<string, { label: string; cls: string; dot: string }> = {
+const DOC_STATUS: Record<string, { label: string; cls: string; dot: string; title?: string }> = {
   UPLOADING: { label: 'Uploading', cls: 'badge-neutral', dot: 'dot-idle' },
   QUEUED: { label: 'Queued', cls: 'badge-neutral', dot: 'dot-idle' },
   PROCESSING: { label: 'Processing', cls: 'badge-blue', dot: 'dot-blue' },
   COMPLETED: { label: 'Ready', cls: 'badge-success', dot: 'dot-success' },
+  STORED: { label: 'Stored', cls: 'badge-neutral', dot: 'dot-idle', title: 'Kept as a file — Lumen doesn’t extract text from this format' },
   FAILED: { label: 'Failed', cls: 'badge-error', dot: 'dot-error' },
 };
 
 export function DocStatusBadge({ status }: { status: string }) {
-  const s = DOC_STATUS[status] ?? { label: status, cls: 'badge-neutral', dot: 'dot-idle' };
+  const s = DOC_STATUS[status] ?? { label: status, cls: 'badge-neutral', dot: 'dot-idle', title: undefined };
   return (
-    <span className={`badge ${s.cls}`}>
+    <span className={`badge ${s.cls}`} title={s.title}>
       <span className={`dot ${s.dot}`} />
       {status === 'PROCESSING' || status === 'QUEUED' || status === 'UPLOADING' ? <Spinner size={9} /> : null}
       {s.label}

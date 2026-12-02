@@ -7,7 +7,7 @@ import { ApiError, asyncH } from '../middleware/error';
 import { audit } from '../utils';
 import { putObject, storageKey, storageMode, workspaceHasStorage } from '../services/storage';
 import { enqueue } from '../services/queue';
-import { SUPPORTED_EXTENSIONS, extOf } from '../services/parsers';
+import { isParseable, extOf } from '../services/parsers';
 
 // ── Inbound email webhook ────────────────────────────────────────────────
 // Emails sent to a workspace's dedicated address (Workspace.inboundEmail,
@@ -120,11 +120,9 @@ router.post(
     const rejected: { file: string; reason: string }[] = [];
 
     for (const att of attachments) {
-      const ext = extOf(att.name);
-      if (!SUPPORTED_EXTENSIONS.includes(ext)) {
-        rejected.push({ file: att.name, reason: `Unsupported format .${ext}.` });
-        continue;
-      }
+      // Any format is accepted — stored as-is when Lumen has no parser for it.
+      const ext = extOf(att.name) || 'bin';
+      const parseable = isParseable(ext);
 
       // Duplicate detection: the same file already in this workspace is not
       // re-ingested — the sender gets no error, the trail records the skip.
@@ -204,13 +202,14 @@ router.post(
       }
 
       await prisma.$transaction([
-        prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: 'QUEUED' } }),
+        prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: parseable ? 'QUEUED' : 'STORED' } }),
         prisma.workspace.update({
           where: { id: ws.id },
           data: { storageUsedBytes: { increment: att.buffer.length } },
         }),
       ]);
-      await enqueue('PROCESS_DOCUMENT', { documentId: doc.id });
+      // Only parseable formats are processed; STORED files skip the worker.
+      if (parseable) await enqueue('PROCESS_DOCUMENT', { documentId: doc.id });
       await audit({
         workspaceId: ws.id,
         actorId: null,

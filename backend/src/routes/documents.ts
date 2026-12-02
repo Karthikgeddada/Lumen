@@ -11,7 +11,7 @@ import { audit, paginate, pageMeta } from '../utils';
 import { assertStorageQuota, workspaceHasStorage, putObject, presignedDownloadUrl, storageKey, storageMode, dbGetObject, verifyFileToken } from '../services/storage';
 import { enqueue } from '../services/queue';
 import { purgeOneDocument, purgeLiveDocumentChain } from '../services/maintenance';
-import { SUPPORTED_EXTENSIONS, extOf } from '../services/parsers';
+import { isParseable, extOf } from '../services/parsers';
 import { embed, hasAI } from '../services/ai';
 
 const router = Router({ mergeParams: true }); // inherit :workspaceId from the app.use mount — routers do not merge parent params by default
@@ -60,11 +60,11 @@ router.post(
     }
 
     for (const file of files) {
-      const ext = extOf(file.originalname);
-      if (!SUPPORTED_EXTENSIONS.includes(ext)) {
-        rejected.push({ file: file.originalname, reason: `Unsupported format .${ext}. Supported: PDF, DOC, DOCX, XLS, XLSX, CSV, TXT.` });
-        continue;
-      }
+      // ANY file format is accepted — the Data Room is where data is stored.
+      // Formats Lumen can parse are processed as before; everything else is
+      // stored as-is with status STORED (kept, downloadable, deduped).
+      const ext = extOf(file.originalname) || 'bin';
+      const parseable = isParseable(ext);
       if (!(await workspaceHasStorage(req.ws!.id, file.size))) {
         rejected.push({ file: file.originalname, reason: `Storage is full — the ${quotaMb} MB workspace limit would be exceeded. Delete documents (check the Trash) to free space.` });
         continue;
@@ -114,7 +114,7 @@ router.post(
       }
 
       await prisma.$transaction([
-        prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: 'QUEUED' } }),
+        prisma.document.update({ where: { id: doc.id }, data: { storageKey: key, status: parseable ? 'QUEUED' : 'STORED' } }),
         prisma.workspace.update({
           where: { id: req.ws!.id },
           data: { storageUsedBytes: { increment: file.size } },
@@ -143,14 +143,15 @@ router.post(
         ]);
         superseded.push({ file: file.originalname, replaced: prior.id });
       }
-      await enqueue('PROCESS_DOCUMENT', { documentId: doc.id });
+      // Only parseable formats are processed; STORED files skip the worker.
+      if (parseable) await enqueue('PROCESS_DOCUMENT', { documentId: doc.id });
       await audit({
         workspaceId: req.ws!.id,
         actorId: req.auth!.userId,
         action: 'document.uploaded',
         targetType: 'document',
         targetId: doc.id,
-        meta: { name: doc.name, sizeBytes: file.size },
+        meta: { name: doc.name, sizeBytes: file.size, stored: !parseable || undefined },
         ip: req.ip,
       });
 
@@ -233,11 +234,8 @@ router.post(
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const rel = intakeSegments(String((paths as string[])[i])).slice(1); // strip the root segment
-      const ext = extOf(file.originalname);
-      if (!SUPPORTED_EXTENSIONS.includes(ext)) {
-        rejected.push({ file: file.originalname, reason: `Unsupported format .${ext}.` });
-        continue;
-      }
+      // Any format is accepted — stored as-is if Lumen has no parser for it.
+      const ext = extOf(file.originalname) || 'bin';
       if (!rel.length) {
         rejected.push({ file: file.originalname, reason: 'Could not place this file in the folder tree.' });
         continue;
@@ -464,11 +462,14 @@ router.post(
             const segs = (d.intakePath ?? d.name).split('/');
             const folderPath = segs.slice(0, -1).join('/');
             const collectionId = folderPath ? await ensureFolder(folderPath) : destId;
+            // Parseable formats are queued for processing; anything else is
+            // filed as-is with status STORED (kept, never parsed).
+            const parseable = isParseable(extOf(d.name));
             await tx.document.update({
               where: { id: d.id },
-              data: { collectionId, entityId, status: 'QUEUED' },
+              data: { collectionId, entityId, status: parseable ? 'QUEUED' : 'STORED' },
             });
-            await enqueue('PROCESS_DOCUMENT', { documentId: d.id }, {}, tx);
+            if (parseable) await enqueue('PROCESS_DOCUMENT', { documentId: d.id }, {}, tx);
             filed.push({ id: d.id, name: d.name });
           }
 

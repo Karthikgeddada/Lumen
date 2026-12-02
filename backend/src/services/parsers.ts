@@ -294,3 +294,8 @@ export async function parseDocument(filePath: string, ext: string, baseName: str
 
 export const SUPPORTED_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'txt'];
 export const extOf = (filename: string) => path.extname(filename).replace('.', '').toLowerCase();
+// True when Lumen can extract text/tables from this extension. Everything
+// else is still accepted into the Data Room — the Data Room is where data is
+// stored, period. Unparseable types are kept as-is with status STORED
+// (stored, downloadable, deduped) and never queued for parsing.
+export const isParseable = (ext: string) => SUPPORTED_EXTENSIONS.includes(ext);
