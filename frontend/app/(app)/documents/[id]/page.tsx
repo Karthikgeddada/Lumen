@@ -8,7 +8,7 @@ import {
   ArrowLeft, FileText, Download, MessagesSquare, ClipboardCheck,
   AlertTriangle, Table2, ChevronRight,
 } from 'lucide-react';
-import { api } from '../../../../lib/api';
+import { api, ApiError } from '../../../../lib/api';
 import { useWorkspace } from '../../../../lib/workspace';
 import FileViewer from '../../../../components/FileViewer';
 import {
@@ -75,11 +75,37 @@ export default function DocumentViewer() {
 
   if (!wid || isLoading) return <main className="content"><LoadingBlock label="Loading document…" /></main>;
   if (error || !doc) {
+    // The old page called EVERY failure "Document not found" — a backend
+    // blip, an expired session, or the service restarting all looked like a
+    // deleted document. Say what actually happened, with the matching
+    // action: 404 → library, 401 → sign in, 5xx/network → retry.
+    const status = error instanceof ApiError ? error.status : 0;
+    const offline = status === 0; // fetch threw: backend unreachable / restarting
+    const title = status === 404 ? 'Document not found'
+      : status === 401 ? 'Session expired'
+      : status === 403 ? 'No access to this document'
+      : offline ? "Can't reach the Lumen service"
+      : 'Something went wrong';
+    const sub = status === 404 ? "It may have been deleted, or it belongs to a workspace you're no longer in."
+      : status === 401 ? 'Sign in again to continue viewing documents.'
+      : status === 403 ? 'Your role does not allow viewing this document.'
+      : offline ? 'The backend did not respond — it may be restarting or down. This is usually back within a minute; try again.'
+      : error instanceof Error ? error.message : 'Unexpected error.';
     return (
       <main className="content">
-        <EmptyState icon={<FileText size={20} />} title="Document not found"
-          sub="It may have been deleted, or it belongs to a workspace you're no longer in."
-          action={<Link href="/library" className="btn btn-secondary btn-sm"><ArrowLeft size={14} /> Back to library</Link>} />
+        <EmptyState icon={<FileText size={20} />} title={title}
+          sub={sub}
+          action={
+            <div style={{ display: 'flex', gap: 8 }}>
+              {status === 401 ? (
+                <Link href="/sign-in" className="btn btn-primary btn-sm">Sign in</Link>
+              ) : null}
+              {offline ? (
+                <button className="btn btn-primary btn-sm" onClick={() => mutate()}>Try again</button>
+              ) : null}
+              <Link href="/library" className="btn btn-secondary btn-sm"><ArrowLeft size={14} /> Back to library</Link>
+            </div>
+          } />
       </main>
     );
   }
