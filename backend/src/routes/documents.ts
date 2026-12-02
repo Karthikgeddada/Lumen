@@ -10,7 +10,7 @@ import { requireAuth, requireWorkspace, assertDocAccess } from '../middleware/au
 import { audit, paginate, pageMeta } from '../utils';
 import { assertStorageQuota, workspaceHasStorage, putObject, presignedDownloadUrl, storageKey, storageMode, dbGetObject, verifyFileToken } from '../services/storage';
 import { enqueue } from '../services/queue';
-import { purgeOneDocument } from '../services/maintenance';
+import { purgeOneDocument, purgeLiveDocumentChain } from '../services/maintenance';
 import { SUPPORTED_EXTENSIONS, extOf } from '../services/parsers';
 import { embed, hasAI } from '../services/ai';
 
@@ -996,12 +996,27 @@ router.patch(
   }),
 );
 
-// Soft delete (recoverable; file stays in object storage).
+// Soft delete (recoverable; file stays in object storage) — or, with
+// ?permanent=1, an IMMEDIATE delete: the file bytes, version chain and DB
+// row are gone for good, straight from the Data Room. The frontend's
+// Cancel/Confirm dialog guards the permanent path.
 router.delete(
   '/:documentId',
   requireAuth,
   asyncH(async (req, res) => {
     const { workspaceId } = await assertDocAccess(req, req.params.documentId, 'EDITOR');
+
+    if (req.query.permanent === '1') {
+      const doc = await prisma.document.findFirst({
+        where: { id: req.params.documentId, workspaceId, deletedAt: null },
+        select: { id: true, name: true },
+      });
+      if (!doc) throw new ApiError(404, 'NOT_FOUND', 'Document not found.');
+      const freed = await purgeLiveDocumentChain(doc.id);
+      await audit({ workspaceId, actorId: req.auth!.userId, action: 'document.purged', targetType: 'document', targetId: doc.id, meta: { permanent: true, name: doc.name, bytesFreed: freed }, ip: req.ip });
+      return res.json({ ok: true, permanent: true });
+    }
+
     // Idempotent: only the FIRST delete decrements the quota counter. A
     // double-delete (double-click, retried request) used to subtract the
     // file's bytes twice and let the workspace drift under its real usage.

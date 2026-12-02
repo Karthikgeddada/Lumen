@@ -4,6 +4,7 @@ import { prisma } from '../prisma';
 import { ApiError, asyncH } from '../middleware/error';
 import { requireAuth, requireWorkspace } from '../middleware/auth';
 import { audit } from '../utils';
+import { purgeOneDocument, purgeLiveDocumentChain } from '../services/maintenance';
 
 const router = Router({ mergeParams: true }); // inherit :workspaceId from the app.use mount — routers do not merge parent params by default
 
@@ -216,6 +217,63 @@ router.delete(
       where: { id: req.params.collectionId, workspaceId: req.ws!.id, deletedAt: null },
     });
     if (!existing) throw new ApiError(404, 'NOT_FOUND', 'Collection not found.');
+
+    // ?permanent=1 — IMMEDIATE delete: the folder, its subfolders and every
+    // document inside them (live, soft-deleted, and each document's version
+    // history) are purged from the database and object storage. The
+    // frontend's Cancel/Confirm dialog guards this path.
+    if (req.query.permanent === '1') {
+      // Collect the folder's whole subtree (defensive against cycles).
+      const ids: string[] = [];
+      const stack = [existing.id];
+      while (stack.length) {
+        const id = stack.pop()!;
+        if (ids.includes(id)) continue;
+        ids.push(id);
+        const kids = await prisma.collection.findMany({ where: { parentId: id }, select: { id: true } });
+        for (const k of kids) stack.push(k.id);
+      }
+
+      // Every document parked in the subtree, whatever its state.
+      const docs = await prisma.document.findMany({
+        where: { collectionId: { in: ids } },
+        select: { id: true, deletedAt: true },
+      });
+      let purged = 0;
+      let failed = 0;
+      for (const d of docs) {
+        try {
+          if (d.deletedAt) {
+            // Already in the Trash — its quota bytes were released at soft
+            // delete, so a straight purge is enough (no chain: only live
+            // heads own version chains).
+            const row = await prisma.document.findUnique({ where: { id: d.id }, select: { storageKey: true } });
+            if (await purgeOneDocument(d.id, row?.storageKey ?? null)) purged += 1;
+            else failed += 1;
+          } else {
+            await purgeLiveDocumentChain(d.id); // throws when a row can't be purged
+            purged += 1;
+          }
+        } catch {
+          failed += 1;
+        }
+      }
+
+      // The folder rows go last. parentId is SetNull, so children of
+      // deleted parents are detached automatically regardless of row order.
+      await prisma.collection.deleteMany({ where: { id: { in: ids } } });
+
+      await audit({
+        workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'collection.purged',
+        targetType: 'collection', targetId: existing.id,
+        meta: { permanent: true, name: existing.name, folders: ids.length, documents: purged, failed },
+        ip: req.ip,
+      });
+      // A failed document purge leaves that document alive (detached to the
+      // Unassigned inbox by SetNull) — reported, not silently swallowed.
+      return res.json({ ok: true, permanent: true, folders: ids.length, documents: purged, failed });
+    }
+
     // Nothing is destroyed: documents move out of the folder, subfolders move to the root.
     await prisma.$transaction([
       prisma.document.updateMany({ where: { collectionId: existing.id }, data: { collectionId: null } }),

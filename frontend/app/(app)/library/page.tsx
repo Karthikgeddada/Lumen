@@ -266,6 +266,40 @@ export default function Library() {
       .sort((a, b) => keyOf(a) - keyOf(b) || (b.periodKey ?? '').localeCompare(a.periodKey ?? '') || a.name.localeCompare(b.name));
   };
 
+  // Permanent folder delete — asks once (Cancel / Confirm), then removes the
+  // folder, its subfolders and every document inside them from the database
+  // AND object storage immediately. No Trash stop on this path.
+  function confirmDeleteFolder(f: TreeFolder) {
+    const label = f.kind === 'PERIOD' && f.periodKey ? f.periodKey : f.name;
+    setConfirm({
+      title: `Delete folder “${label}”?`,
+      message: `Do you want to delete this folder? “${label}”, its subfolders and every document inside them will be permanently deleted from the database immediately — files, versions and analysis included. This cannot be undone.`,
+      confirmLabel: 'Confirm',
+      run: async () => {
+        const res = await api<{ ok: boolean; failed?: number }>(`/api/workspaces/${wid}/collections/${f.id}?permanent=1`, { method: 'DELETE' });
+        if (sel.kind === 'folder' && sel.collectionId === f.id) setSel({ kind: 'all' });
+        refetchColls(); refetchTree();
+        if (res?.failed) window.alert(`${res.failed} document${res.failed === 1 ? '' : 's'} could not be deleted — they were moved to Unassigned. Try deleting them again.`);
+      },
+    });
+  }
+
+  // The small red trash icon at the end of a folder row in the tree.
+  function folderDeleteButton(f: TreeFolder) {
+    if (!can('EDITOR')) return null;
+    const label = f.kind === 'PERIOD' && f.periodKey ? f.periodKey : f.name;
+    return (
+      <button
+        title="Delete folder permanently"
+        aria-label={`Delete folder ${label}`}
+        onClick={(e) => { e.stopPropagation(); confirmDeleteFolder(f); }}
+        style={{ border: 'none', background: 'transparent', color: '#c0392b', cursor: 'pointer', padding: '4px 5px', borderRadius: 6, flexShrink: 0, display: 'flex', alignItems: 'center' }}
+      >
+        <Trash2 size={12} />
+      </button>
+    );
+  }
+
   return (
     <main
       className="content"
@@ -421,16 +455,17 @@ export default function Library() {
                 {(sel.kind === 'entity' && sel.entityId === co.id) ||
                   (sel.kind === 'folder' && entityFolders(co.id).some((pf) => pf.id === sel.collectionId))
                   ? entityFolders(co.id).map((f) => (
+                      <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 2, paddingLeft: 26, ...(isDropTarget(`folder:${f.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }} {...dropProps('folder', f.id)}>
                       <button
-                        key={f.id}
                         onClick={() => setSel(sel.kind === 'folder' && sel.collectionId === f.id ? { kind: 'entity', entityId: co.id } : { kind: 'folder', collectionId: f.id })}
-                        {...dropProps('folder', f.id)}
-                        style={{ ...rowStyle(sel.kind === 'folder' && sel.collectionId === f.id), paddingLeft: 26, ...(isDropTarget(`folder:${f.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}
+                        style={{ ...rowStyle(sel.kind === 'folder' && sel.collectionId === f.id), width: 'auto', flex: 1, minWidth: 0 }}
                       >
                         <FolderOpen size={12} color={sel.kind === 'folder' && sel.collectionId === f.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
                         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.kind === 'PERIOD' ? f.periodKey : f.name}</span>
                         <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{f.documentCount}</span>
                       </button>
+                      {folderDeleteButton(f)}
+                    </div>
                     ))
                   : null}
               </div>
@@ -441,16 +476,17 @@ export default function Library() {
               <>
                 <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', padding: '8px 8px 2px', textTransform: 'uppercase', letterSpacing: 0.4 }}>Folders</div>
                 {workspaceFolders.map((f) => (
-                  <button
-                    key={f.id}
-                    onClick={() => setSel(sel.kind === 'folder' && sel.collectionId === f.id ? { kind: 'all' } : { kind: 'folder', collectionId: f.id })}
-                    {...dropProps('folder', f.id)}
-                    style={{ ...rowStyle(sel.kind === 'folder' && sel.collectionId === f.id), ...(isDropTarget(`folder:${f.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }}
-                  >
-                    <FolderOpen size={13} color={sel.kind === 'folder' && sel.collectionId === f.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
-                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{f.documentCount}</span>
-                  </button>
+                  <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 2, ...(isDropTarget(`folder:${f.id}`) ? { outline: '2px dashed var(--accent)', outlineOffset: -2 } : {}) }} {...dropProps('folder', f.id)}>
+                    <button
+                      onClick={() => setSel(sel.kind === 'folder' && sel.collectionId === f.id ? { kind: 'all' } : { kind: 'folder', collectionId: f.id })}
+                      style={{ ...rowStyle(sel.kind === 'folder' && sel.collectionId === f.id), width: 'auto', flex: 1, minWidth: 0 }}
+                    >
+                      <FolderOpen size={13} color={sel.kind === 'folder' && sel.collectionId === f.id ? 'var(--accent)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
+                      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{f.documentCount}</span>
+                    </button>
+                    {folderDeleteButton(f)}
+                  </div>
                 ))}
               </>
             ) : null}
@@ -793,14 +829,14 @@ export default function Library() {
                             <RotateCcw size={13} /> Retry
                           </button>
                         ) : null}
-                        <button className="btn btn-ghost btn-sm" title="Delete document" style={{ color: '#c0392b' }}
+                        <button className="btn btn-ghost btn-sm" title="Delete document permanently" style={{ color: '#c0392b' }}
                           onClick={() => setConfirm({
-                            title: 'Delete this document?',
-                            message: `“${doc.name}” moves to the Trash and stays there for 30 days — restore it any time before that.`,
+                            title: `Delete “${doc.name}”?`,
+                            message: 'Do you want to delete this file? It will be permanently deleted from the database immediately — file, versions and analysis included. This cannot be undone.',
                             confirmLabel: 'Confirm',
                             run: async () => {
-                              await api(`/api/workspaces/${wid}/documents/${doc.id}`, { method: 'DELETE' });
-                              mutate();
+                              await api(`/api/workspaces/${wid}/documents/${doc.id}?permanent=1`, { method: 'DELETE' });
+                              mutate(); refetchTree();
                             },
                           })}>
                           <Trash2 size={13} /> Delete

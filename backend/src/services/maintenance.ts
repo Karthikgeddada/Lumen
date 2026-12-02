@@ -79,6 +79,58 @@ export async function purgeOneDocument(
   }
 }
 
+// Purge a LIVE document permanently — the Data Room's immediate “delete for
+// good” action (distinct from the Trash purge, which handles already
+// soft-deleted rows). The document's whole version chain goes with it:
+// predecessors keep deletedAt null (their bytes still count against the
+// quota) and their supersededBy FK is SetNull, so deleting only the head
+// would detach them mid-chain and resurrect them as live, unassigned
+// documents. Predecessors are purged FIRST — if any of them fails, the
+// head is left untouched and the caller surfaces the error.
+// Returns the total quota bytes freed; throws when any row cannot be
+// purged (nothing is half-deleted: the head only goes once its history
+// is gone).
+export async function purgeLiveDocumentChain(documentId: string): Promise<number> {
+  const head = await prisma.document.findUnique({
+    where: { id: documentId },
+    select: { id: true, workspaceId: true, storageKey: true, sizeBytes: true, deletedAt: true, supersededById: true },
+  });
+  if (!head || head.deletedAt) return 0;
+
+  // Collect the version history (predecessors) before touching anything.
+  const chain: { id: string; storageKey: string; sizeBytes: bigint }[] = [];
+  const seen = new Set<string>([head.id]);
+  let cursor = head.supersededById;
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    const v = await prisma.document.findUnique({
+      where: { id: cursor },
+      select: { id: true, storageKey: true, sizeBytes: true, deletedAt: true, supersededById: true },
+    });
+    if (!v) break;
+    if (!v.deletedAt) chain.push({ id: v.id, storageKey: v.storageKey, sizeBytes: v.sizeBytes });
+    cursor = v.supersededById;
+  }
+
+  const rows = [
+    ...chain.reverse(), // oldest first
+    { id: head.id, storageKey: head.storageKey, sizeBytes: head.sizeBytes },
+  ];
+  let freed = 0;
+  for (const row of rows) {
+    const ok = await purgeOneDocument(row.id, row.storageKey);
+    if (!ok) throw new Error(`purge failed for document ${row.id}`);
+    freed += Number(row.sizeBytes);
+  }
+  if (freed > 0) {
+    await prisma.workspace.update({
+      where: { id: head.workspaceId },
+      data: { storageUsedBytes: { decrement: BigInt(freed) } },
+    });
+  }
+  return freed;
+}
+
 export async function purgeSoftDeletedDocuments(
   maxAgeDays = PURGE_AFTER_DAYS,
 ): Promise<number> {
