@@ -1081,7 +1081,7 @@ router.get(
     if (doc.isDemo || doc.storageKey === 'demo/placeholder' || doc.storageKey === 'pending') {
       throw new ApiError(404, 'NO_FILE', 'Demo documents have no original file to download.');
     }
-    const url = await presignedDownloadUrl(doc.storageKey, doc.name);
+    const url = await presignedDownloadUrl(doc.storageKey, doc.name, 300, req.query.inline === '1');
     await audit({ workspaceId, actorId: req.auth!.userId, action: 'document.download', targetType: 'document', targetId: doc.id });
     res.json({ url, expiresInSeconds: 300 });
   }),
@@ -1101,8 +1101,11 @@ router.get(
     }
     const obj = await dbGetObject(doc.storageKey);
     if (!obj) throw new ApiError(404, 'NOT_FOUND', 'Document file not found.');
+    const inline = req.query.inline === '1';
     res.setHeader('Content-Type', obj.contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="${doc.name.replace(/["\\]/g, '')}"`);
+    // inline=1 lets the browser render the file (PDF viewer, image) instead
+    // of downloading it — used by the document viewer.
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${doc.name.replace(/["\\]/g, '')}"`);
     res.setHeader('Content-Length', String(obj.data.length));
     res.send(obj.data);
   }),

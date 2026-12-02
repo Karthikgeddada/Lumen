@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import useSWR from 'swr';
@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../../../lib/api';
 import { useWorkspace } from '../../../../lib/workspace';
+import FileViewer from '../../../../components/FileViewer';
 import {
   DocStatusBadge, DemoTag, EmptyState, LoadingBlock, formatBytes, formatDate, timeAgo,
 } from '../../../../components/ui';
@@ -38,6 +39,9 @@ export default function DocumentViewer() {
   const wid = workspace?.workspace.id;
   const [tab, setTab] = useState<'summary' | 'text' | 'tables'>('summary');
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  // Signed, inline-serving URL for the viewer — fetched on load, refreshed on
+  // remount when expired (the link is time-limited to 5 minutes).
+  const [viewerUrl, setViewerUrl] = useState<string | null>(null);
 
   // The documents router is workspace-scoped (/api/workspaces/:wid/documents)
   // — the bare /api/documents/:id form 404s.
@@ -47,6 +51,17 @@ export default function DocumentViewer() {
   );
   const doc = data?.document;
   const versions = data?.versions;
+
+  useEffect(() => {
+    if (!wid || !doc || doc.isDemo) return;
+    let cancelled = false;
+    setViewerUrl(null);
+    api<{ url: string }>(`/api/workspaces/${wid}/documents/${doc.id}/download?inline=1`)
+      .then((r) => { if (!cancelled) setViewerUrl(r.url); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wid, doc?.id, doc?.isDemo]);
 
   async function makeCurrent(documentId: string, name: string) {
     if (!window.confirm(`Make “${name}” the current version? The version that is current now moves into the history.`)) return;
@@ -103,7 +118,7 @@ export default function DocumentViewer() {
             <div className="page-desc">
               {doc.collection ? `in ${doc.collection.name} · ` : ''}
               {doc.fileType.toUpperCase()} · {formatBytes(doc.sizeBytes)} ·
-              {doc.pageCount ? ` ${doc.pageCount} pages` : ' spreadsheet'} ·
+              {doc.pageCount ? ` ${doc.pageCount} pages` : ` ${typeNoun(doc.fileType)}`} ·
               uploaded {formatDate(doc.uploadedAt)} by {doc.owner ? `${doc.owner.firstName} ${doc.owner.lastName}`.trim() : '—'}
             </div>
           </div>
@@ -131,6 +146,13 @@ export default function DocumentViewer() {
           </div>
         ) : null}
       </div>
+
+      {/* The original file, opened in-app. Extraction results live below. */}
+      {viewerUrl ? (
+        <div className="card" style={{ marginBottom: 16, padding: 12 }}>
+          <FileViewer url={viewerUrl} name={doc.name} />
+        </div>
+      ) : null}
 
       {doc.status === 'FAILED' ? (
         <div className="card card-pad" style={{ marginBottom: 16, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
@@ -194,20 +216,36 @@ export default function DocumentViewer() {
         </div>
       ) : null}
 
-      {doc.status !== 'COMPLETED' ? (
+      {['QUEUED', 'PROCESSING', 'UPLOADING'].includes(doc.status) ? (
         <div className="card card-pad" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
           <div className="spinner" />
           <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>
-              {doc.status === 'FAILED' ? 'Processing failed' : 'Processing in progress'}
-            </div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Extraction in progress</div>
             <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-              Text, tables, and structure are being extracted. This view fills in automatically.
+              Text, tables, and structure are being extracted for Extraction &amp; Review. This view fills in automatically.
             </div>
           </div>
           <DocStatusBadge status={doc.status} />
         </div>
-      ) : (
+      ) : null}
+
+      {doc.status === 'STORED' ? (
+        <div className="card card-pad" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+          <FileText size={16} color="var(--text-muted)" />
+          <div style={{ flex: 1 }}>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Stored — not processed</div>
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              The original file is kept here exactly as uploaded. Text, table, and structure extraction happens in
+              Extraction &amp; Review when you start it.
+            </div>
+          </div>
+          <Link className="btn btn-secondary btn-sm" href={`/extraction?doc=${doc.id}`} style={{ whiteSpace: 'nowrap' }}>
+            <ClipboardCheck size={14} /> Extract data
+          </Link>
+        </div>
+      ) : null}
+
+      {doc.status === 'COMPLETED' ? (
         <>
           <div className="tabs" style={{ marginBottom: 16 }}>
             <button className={`tab ${tab === 'summary' ? 'active' : ''}`} onClick={() => setTab('summary')}>Summary</button>
@@ -346,7 +384,7 @@ export default function DocumentViewer() {
             )
           ) : null}
         </>
-      )}
+      ) : null}
     </main>
   );
 }
@@ -358,4 +396,16 @@ function Fact({ label, value }: { label: string; value: string }) {
       <div className="mono" style={{ marginTop: 2 }}>{value}</div>
     </div>
   );
+}
+
+// Sensible noun for the subtitle line — page counts for page-based files,
+// the real kind for everything else (a .webp is an image, not a spreadsheet).
+function typeNoun(fileType: string): string {
+  const ext = (fileType || '').toLowerCase();
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'heic', 'avif'].includes(ext)) return 'image';
+  if (ext === 'pdf') return 'PDF';
+  if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) return 'spreadsheet';
+  if (['doc', 'docx'].includes(ext)) return 'Word document';
+  if (['txt', 'md', 'log'].includes(ext)) return 'text file';
+  return 'file';
 }
