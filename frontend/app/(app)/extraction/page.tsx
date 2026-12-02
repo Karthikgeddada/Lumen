@@ -43,6 +43,13 @@ const RESULT_STATUS: Record<string, { label: string; cls: string }> = {
   MISSING: { label: 'Not found', cls: 'badge-neutral' },
 };
 
+const TASK_STATUS: Record<string, { label: string; cls: string }> = {
+  PENDING: { label: 'Queued', cls: 'badge-neutral' },
+  RUNNING: { label: 'Running', cls: 'badge-blue' },
+  COMPLETED: { label: 'Completed', cls: 'badge-success' },
+  FAILED: { label: 'Failed', cls: 'badge-error' },
+};
+
 export default function Extraction() {
   const { workspace, can } = useWorkspace();
   const wid = workspace?.workspace.id;
@@ -99,7 +106,7 @@ export default function Extraction() {
                     </td>
                     <td>{(t.documentIds as string[]).length}</td>
                     <td>{t._count.fields}</td>
-                    <td><span className={`badge ${t.status === 'COMPLETED' ? 'badge-success' : t.status === 'FAILED' ? 'badge-error' : 'badge-blue'}`}>{t.status}</span></td>
+                    <td><span className={`badge ${TASK_STATUS[t.status]?.cls ?? 'badge-neutral'}`}>{TASK_STATUS[t.status]?.label ?? t.status}</span></td>
                     <td>{needsReview > 0 ? <span className="badge badge-warning">{needsReview} to review</span> : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
                     <td style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{timeAgo(t.createdAt)}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -442,6 +449,10 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
   const [ingestConflicts, setIngestConflicts] = useState<IngestConflict[] | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  // Review triage: with many fields × documents, isolate the rows that need
+  // a human decision instead of scrolling the full result table.
+  const [onlyReview, setOnlyReview] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
 
   const { data, mutate } = useSWR(taskId, (id: string) =>
     api<{ task: { id: string; name: string; status: string; error: string | null; progress: Progress | null; overview: Overview | null; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
@@ -480,18 +491,44 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
     }
   }
 
+  async function rerunTask() {
+    setRerunning(true); setDetailError(null);
+    try {
+      await api(`/api/extraction-tasks/${taskId}/rerun`, { method: 'POST' });
+      mutate(); // status flips to PENDING; the progress pipeline takes over
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : 'Re-run failed.');
+    } finally {
+      setRerunning(false);
+    }
+  }
+
+  const results = task?.results ?? [];
+  const reviewCount = results.filter((r) => r.status === 'NEEDS_REVIEW').length;
+  const shownResults = onlyReview ? results.filter((r) => r.status === 'NEEDS_REVIEW') : results;
+
   return (
     <Modal open={!!taskId} onClose={onClose} title={task?.name ?? 'Extraction'} width={760}>
       {!task ? <LoadingBlock /> : (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-            <span className={`badge ${task.status === 'COMPLETED' ? 'badge-success' : task.status === 'FAILED' ? 'badge-error' : 'badge-blue'}`}>
-              {task.status}
+            <span className={`badge ${TASK_STATUS[task.status]?.cls ?? 'badge-neutral'}`}>
+              {TASK_STATUS[task.status]?.label ?? task.status}
             </span>
-            <span className="card-sub">{task.results.length} values across {task.fields.length} fields · verified values sync to analytics automatically</span>
+            <span className="card-sub">
+              {results.length} values across {task.fields.length} fields
+              {reviewCount > 0 ? ` · ${reviewCount} need${reviewCount === 1 ? 's' : ''} review` : ''}
+              {' · verified values sync to analytics automatically'}
+            </span>
             <button className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }} onClick={exportXlsx} disabled={exporting}>
               <Download size={13} /> {exporting ? 'Exporting…' : 'Export'}
             </button>
+            {canEdit && task.status === 'FAILED' ? (
+              <button className="btn btn-secondary btn-sm" onClick={rerunTask} disabled={rerunning}
+                title="Re-run this extraction — auto-discovery will try again with the documents' content">
+                <RotateCcw size={13} /> {rerunning ? 'Re-running…' : 'Re-run'}
+              </button>
+            ) : null}
             {canEdit ? (
               <button className="btn btn-secondary btn-sm" onClick={async () => {
                 setDetailError(null);
@@ -529,11 +566,26 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
             </div>
           ) : null}
 
+          {reviewCount > 0 && task.status === 'COMPLETED' ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <button className={`btn btn-sm ${onlyReview ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setOnlyReview((v) => !v)}>
+                {onlyReview ? 'Showing needs review only' : 'Only needs review'} ({reviewCount})
+              </button>
+              {onlyReview ? (
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{shownResults.length} of {results.length} values</span>
+              ) : null}
+            </div>
+          ) : null}
+
           <div style={{ maxHeight: 480, overflowY: 'auto' }}>
             <table className="table">
               <thead><tr><th>Field</th><th>Document</th><th>Value</th><th>Confidence</th><th>Source</th><th>Status</th><th></th></tr></thead>
               <tbody>
-                {task.results.map((r) => (
+                {shownResults.length === 0 ? (
+                  <tr><td colSpan={7} style={{ textAlign: 'center', padding: 20, fontSize: 13, color: 'var(--text-muted)' }}>
+                    {onlyReview ? 'Nothing needs review — every value is verified or resolved.' : 'No results yet.'}
+                  </td></tr>
+                ) : shownResults.map((r) => (
                   <tr key={r.id}>
                     <td className="strong">{r.field.label}</td>
                     <td style={{ fontSize: 12.5 }}>
