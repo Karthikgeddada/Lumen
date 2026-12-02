@@ -521,6 +521,12 @@ model ExtractionTask {
   documentIds Json                @default("[]")
   status      ExtractionTaskStatus @default(PENDING)
   error       String?
+  // Live run progress for the detail view's progress pipeline:
+  // {stage: QUEUED|PARSING|EXTRACTING|EVALUATING|FINISHING|DONE, pct, detail}
+  progress    Json?
+  // AI overview written at the end of a successful run:
+  // {description, keyFindings[], metrics[{label,value}], tables[{title,note}], generatedAt}
+  overview    Json?
   createdById String
   createdAt   DateTime            @default(now())
   completedAt DateTime?

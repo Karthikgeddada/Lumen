@@ -1,5 +1,5 @@
 import { prisma } from '../prisma';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { logger } from '../logger';
 import { chatJson, hasAI, aiUnavailableMessage } from './ai';
 import { retrieve, buildContext, RetrievedChunk, ANTI_INJECTION_RULES } from './rag';
@@ -12,6 +12,98 @@ import { runPostExtractionValidation } from './validationRun';
 // correctness — so results stay NEEDS_REVIEW until a human verifies them.
 
 export type FieldSpec = { key: string; label: string; type: string; description?: string };
+
+// ── Progress pipeline (detail view's live status) ──────────────────
+// Stages the user sees: Parsing → Extracting → Evaluating → Almost ready →
+// Done. Written straight to the task row; the modal polls it every few
+// seconds while the run is live. A failed write must never fail the run.
+export type ExtractStage = 'QUEUED' | 'PARSING' | 'EXTRACTING' | 'EVALUATING' | 'FINISHING' | 'DONE';
+
+async function setProgress(taskId: string, stage: ExtractStage, pct: number, detail?: string): Promise<void> {
+  try {
+    await prisma.extractionTask.update({
+      where: { id: taskId },
+      data: { progress: { stage, pct: Math.max(0, Math.min(100, Math.round(pct))), detail: detail ?? null } },
+    });
+  } catch (e) {
+    logger.warn({ err: String(e), taskId }, 'progress update skipped');
+  }
+}
+
+// ── AI overview (description, key findings, metrics, tables) ──────
+// Written at the end of a successful run, from the run's REAL outputs: the
+// extracted values, and the actual tables the parser found (titles, headers,
+// a sample row). The model summarizes; it does not invent tables or figures.
+// Any failure leaves overview null and the UI simply hides the panel.
+async function generateOverview(taskId: string): Promise<void> {
+  const task = await prisma.extractionTask.findUnique({
+    where: { id: taskId },
+    include: {
+      fields: { orderBy: { order: 'asc' } },
+      results: { include: { document: { select: { name: true } } } },
+    },
+  });
+  if (!task) return;
+  const documentIds = (task.documentIds as string[]) || [];
+  const docs = await prisma.document.findMany({
+    where: { id: { in: documentIds }, workspaceId: task.workspaceId, deletedAt: null },
+    select: { name: true },
+  });
+
+  // Real tables the parser found: title + header + one sample row each.
+  const tables = await prisma.documentTable.findMany({
+    where: { documentId: { in: documentIds } },
+    orderBy: [{ documentId: 'asc' }, { order: 'asc' }],
+    take: 12,
+    select: { title: true, sheet: true, page: true, header: true, rows: { orderBy: { rowIndex: 'asc' }, take: 1, select: { cells: true } } },
+  });
+
+  const found = task.results
+    .filter((r) => r.value != null)
+    .slice(0, 25)
+    .map((r) => `${r.field.label}: ${r.value}${r.unit ? ` ${r.unit}` : ''} (from ${r.document?.name ?? 'document'})`)
+    .join('\n');
+  const tableLines = tables
+    .map((t) => {
+      const header = Array.isArray(t.header) ? (t.header as unknown[]).join(', ') : '';
+      const sample = t.rows[0] ? (t.rows[0].cells as unknown[]).slice(0, 5).join(' | ') : '';
+      return `- ${t.title ?? t.sheet ?? 'Untitled table'}${t.page ? ` (page ${t.page})` : ''}${header ? ` — columns: ${header}` : ''}${sample ? ` — first row: ${sample}` : ''}`;
+    })
+    .join('\n');
+
+  const res = await chatJson<{
+    description: string;
+    keyFindings?: string[];
+    metrics?: { label: string; value: string }[];
+    tables?: { title: string; note?: string }[];
+  }>([
+    {
+      role: 'system',
+      content: `${ANTI_INJECTION_RULES}\n\nYou summarize what an extraction run found in a borrower's documents. Respond with JSON: {"description": string, "keyFindings": string[], "metrics": [{"label": string, "value": string}], "tables": [{"title": string, "note": string}]}.\nRules: description = 2-3 plain sentences on what these documents are about (the facility, the company, the reporting period). keyFindings = 3-5 short factual findings grounded ONLY in the extracted values and table structures given. metrics = the actual extracted figures (label + value as extracted — do not convert, round, or invent). tables = the real tables found (use their given titles; note = one short phrase on what the table contains). Never invent a figure, table, or finding that is not in the input.`,
+    },
+    {
+      role: 'user',
+      content: `Documents: ${docs.map((d) => d.name).join(', ') || '(none)'}\nTask: ${task.name}\n\nExtracted values:\n${found || '(no values found)'}\n\nTables found by the parser:\n${tableLines || '(no tables detected)'}`,
+    },
+  ]);
+  if (!res || typeof res.description !== 'string' || !res.description.trim()) return;
+  await prisma.extractionTask.update({
+    where: { id: taskId },
+    data: {
+      overview: {
+        description: res.description.trim(),
+        keyFindings: Array.isArray(res.keyFindings) ? res.keyFindings.filter((f) => typeof f === 'string' && f.trim()).slice(0, 6) : [],
+        metrics: Array.isArray(res.metrics)
+          ? res.metrics.filter((m) => m && typeof m.label === 'string' && typeof m.value === 'string').slice(0, 12)
+          : [],
+        tables: Array.isArray(res.tables)
+          ? res.tables.filter((t) => t && typeof t.title === 'string').slice(0, 12)
+          : [],
+        generatedAt: new Date().toISOString(),
+      },
+    },
+  });
+}
 
 // First region bbox on the evidence chunk (PDF geometry) for the viewer.
 const evidenceBbox = (e: RetrievedChunk | null): object | null => {
@@ -75,9 +167,14 @@ export async function runExtraction(taskId: string): Promise<void> {
     task.fields = await prisma.extractionField.findMany({ where: { taskId }, orderBy: { order: 'asc' } });
   }
 
-  await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'RUNNING', error: null } });
+  await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'RUNNING', error: null, overview: Prisma.DbNull } });
+  await setProgress(taskId, 'PARSING', 8, documentIds.length === 1 ? 'Reading the document structure' : `Reading ${documentIds.length} documents`);
 
   try {
+    const docsTotal = Math.max(1, documentIds.length);
+    const stepsTotal = Math.max(1, task.fields.length * docsTotal);
+    let stepsDone = 0;
+
     for (const field of task.fields) {
       // Previous results for this field are replaced on re-run.
       await prisma.extractionResult.deleteMany({ where: { taskId, fieldId: field.id } });
@@ -87,6 +184,13 @@ export async function runExtraction(taskId: string): Promise<void> {
           where: { id: documentId, workspaceId: task.workspaceId, deletedAt: null, status: 'COMPLETED' },
           select: { id: true, name: true, tablesUnavailable: true },
         });
+        stepsDone++;
+        await setProgress(
+          taskId,
+          'EXTRACTING',
+          12 + (stepsDone / stepsTotal) * 68,
+          `Extracting “${field.label}”${doc ? ` from ${doc.name}` : ''}`,
+        );
         if (!doc) continue;
 
         const retrieved = await retrieve(
@@ -160,6 +264,7 @@ export async function runExtraction(taskId: string): Promise<void> {
 
     // Detect unit scales from document/table/page headers and annotate every
     // result with provenance + review flags before the human sees the queue.
+    await setProgress(taskId, 'EVALUATING', 86, 'Checking units, scales and figure consistency');
     await enrichResultsWithScale(taskId);
     // Spec C1: post-extraction validation (component sums, balance-sheet
     // identity, unit/scale consistency, QoQ outliers) — flags land as notes
@@ -168,13 +273,17 @@ export async function runExtraction(taskId: string): Promise<void> {
       logger.warn({ err: String(e), taskId }, 'post-extraction validation skipped'),
     );
 
+    await setProgress(taskId, 'FINISHING', 95, 'Writing the document overview');
+    await generateOverview(taskId).catch((e) => logger.warn({ err: String(e), taskId }, 'overview generation skipped'));
+
+    await setProgress(taskId, 'DONE', 100);
     await prisma.extractionTask.update({
       where: { id: taskId },
-      data: { status: 'COMPLETED', completedAt: new Date() },
+      data: { status: 'COMPLETED', completedAt: new Date(), progress: { stage: 'DONE', pct: 100, detail: null } },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Extraction failed';
-    await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'FAILED', error: message } });
+    await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'FAILED', error: message, progress: Prisma.DbNull } });
     logger.error({ err, taskId }, 'extraction failed');
     throw err;
   }

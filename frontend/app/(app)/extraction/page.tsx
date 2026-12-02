@@ -312,6 +312,104 @@ interface Result {
   document: { id: string; name: string };
 }
 
+interface Overview {
+  description: string;
+  keyFindings: string[];
+  metrics: { label: string; value: string }[];
+  tables: { title: string; note?: string }[];
+  generatedAt?: string;
+}
+interface Progress { stage: string; pct: number; detail: string | null }
+
+// Pipeline the detail view shows while a run is live.
+const STAGES: { key: string; label: string }[] = [
+  { key: 'QUEUED', label: 'Queued' },
+  { key: 'PARSING', label: 'Parsing' },
+  { key: 'EXTRACTING', label: 'Extracting' },
+  { key: 'EVALUATING', label: 'Evaluating' },
+  { key: 'FINISHING', label: 'Almost ready' },
+  { key: 'DONE', label: 'Done' },
+];
+
+function ProgressPipeline({ progress, status }: { progress: Progress | null; status: string }) {
+  if (!progress && status !== 'PENDING' && status !== 'RUNNING') return null;
+  const stageIdx = Math.max(0, STAGES.findIndex((s) => s.key === progress?.stage));
+  const done = status === 'COMPLETED';
+  return (
+    <div className="card" style={{ marginBottom: 14, padding: '14px 16px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 10 }}>
+        <div className="strong">{done ? 'Extraction complete' : 'Working on your documents…'}</div>
+        <div className="mono" style={{ fontSize: 12.5 }}>{done ? 100 : progress?.pct ?? 0}%</div>
+      </div>
+      <div style={{ height: 6, background: 'var(--sunken)', borderRadius: 4, overflow: 'hidden' }}>
+        <div style={{
+          height: '100%', width: `${done ? 100 : progress?.pct ?? 4}%`,
+          background: 'var(--accent, #2563eb)', borderRadius: 4,
+          transition: 'width .6s ease',
+          animation: done ? undefined : 'lumen-pulse 1.6s ease-in-out infinite',
+        }} />
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10, flexWrap: 'wrap', gap: 6 }}>
+        {STAGES.map((s, i) => (
+          <span key={s.key} style={{
+            fontSize: 12, display: 'flex', alignItems: 'center', gap: 4,
+            color: (i < stageIdx || done) ? 'var(--success)' : i === stageIdx ? 'var(--accent, #2563eb)' : 'var(--text-muted)',
+            fontWeight: i === stageIdx && !done ? 600 : 400,
+          }}>
+            {(i < stageIdx || done) ? '✓' : i === stageIdx ? '●' : '○'} {s.label}
+          </span>
+        ))}
+      </div>
+      {!done && progress?.detail ? (
+        <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 8 }}>{progress.detail}</div>
+      ) : null}
+      <style>{'@keyframes lumen-pulse { 0%,100% { opacity: 1 } 50% { opacity: .55 } }'}</style>
+    </div>
+  );
+}
+
+function TaskOverview({ overview }: { overview: Overview }) {
+  return (
+    <div className="card" style={{ marginBottom: 14, padding: '16px 18px', background: 'var(--sunken)', boxShadow: 'none' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+        <Sparkles size={14} color="var(--accent, #2563eb)" />
+        <span className="strong">AI overview</span>
+      </div>
+      <p style={{ fontSize: 13.5, lineHeight: 1.6, margin: '0 0 12px' }}>{overview.description}</p>
+      {overview.keyFindings?.length ? (
+        <>
+          <div className="strong" style={{ fontSize: 12.5, marginBottom: 6 }}>Key findings</div>
+          <ul style={{ margin: '0 0 12px', paddingLeft: 18 }}>
+            {overview.keyFindings.map((f, i) => <li key={i} style={{ fontSize: 13, lineHeight: 1.55 }}>{f}</li>)}
+          </ul>
+        </>
+      ) : null}
+      {overview.metrics?.length ? (
+        <>
+          <div className="strong" style={{ fontSize: 12.5, marginBottom: 6 }}>Metrics extracted</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+            {overview.metrics.map((m, i) => (
+              <span key={i} className="badge badge-neutral" style={{ fontSize: 12 }}>
+                {m.label}: <span className="mono strong">{m.value}</span>
+              </span>
+            ))}
+          </div>
+        </>
+      ) : null}
+      {overview.tables?.length ? (
+        <>
+          <div className="strong" style={{ fontSize: 12.5, marginBottom: 6 }}>Tables found in the documents</div>
+          {overview.tables.map((t, i) => (
+            <div key={i} style={{ fontSize: 13, lineHeight: 1.55 }}>
+              • <span className="strong">{t.title}</span>{t.note ? ` — ${t.note}` : ''}
+            </div>
+          ))}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function TaskDetail({ taskId, onClose, canEdit, canReview }: {
   taskId: string | null; onClose: () => void; canEdit: boolean; canReview: boolean;
 }) {
@@ -320,8 +418,10 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
   const [ingestConflicts, setIngestConflicts] = useState<IngestConflict[] | null>(null);
 
   const { data, mutate } = useSWR(taskId, (id: string) =>
-    api<{ task: { id: string; name: string; status: string; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
-    { refreshInterval: 12000 },
+    api<{ task: { id: string; name: string; status: string; error: string | null; progress: Progress | null; overview: Overview | null; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
+    // While the run is live, poll fast so the progress pipeline moves;
+    // settled tasks get the normal slow refresh.
+    { refreshInterval: (latest) => (!latest?.task || latest.task.status === 'PENDING' || latest.task.status === 'RUNNING' ? 2500 : 12000) },
   );
   const task = data?.task;
 
@@ -353,6 +453,15 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
               </button>
             ) : null}
           </div>
+
+          <ProgressPipeline progress={task.progress} status={task.status} />
+          {task.status === 'COMPLETED' && task.overview ? <TaskOverview overview={task.overview} /> : null}
+          {task.status === 'FAILED' && task.error ? (
+            <div className="card" style={{ marginBottom: 14, padding: '10px 14px', borderColor: 'var(--warn)' }}>
+              <div className="strong" style={{ marginBottom: 4 }}>Extraction failed</div>
+              <div style={{ fontSize: 12.5 }}>{task.error}</div>
+            </div>
+          ) : null}
 
           {ingestConflicts && ingestConflicts.length > 0 ? (
             <div className="card" style={{ marginBottom: 14, padding: '10px 14px', borderColor: 'var(--warn)' }}>
