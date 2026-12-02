@@ -40,7 +40,7 @@ async function generateOverview(taskId: string): Promise<void> {
     where: { id: taskId },
     include: {
       fields: { orderBy: { order: 'asc' } },
-      results: { include: { document: { select: { name: true } } } },
+      results: { include: { field: { select: { label: true } }, document: { select: { name: true } } } },
     },
   });
   if (!task) return;
