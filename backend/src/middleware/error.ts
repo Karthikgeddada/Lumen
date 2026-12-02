@@ -30,10 +30,16 @@ export const asyncH =
   };
 
 // ── rate limiting ────────────────────────────────────────────────────────
-// General API budget per IP.
+// General API budget per IP. The UI polls continuously while open (dashboard
+// 15s, extraction 10–12s, questionnaires 15s, assistant/notifications 30s,
+// Data Room 8s while processing, plus SWR focus revalidation across tabs) —
+// 600 per 15 min was exhausted by normal use alone and 429'd entire pages.
+// 3000 ≈ 200 req/min sustained: comfortable headroom for the polling UI,
+// still a hard ceiling against abuse. /api/health sits before the limiters,
+// so keep-alive pingers never count toward it.
 export const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 600,
+  limit: 3000,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   message: { error: { code: 'RATE_LIMITED', message: 'Too many requests. Please slow down.' } },
