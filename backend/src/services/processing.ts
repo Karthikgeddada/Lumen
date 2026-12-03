@@ -9,6 +9,7 @@ import { parseDocument, SUPPORTED_EXTENSIONS } from './parsers';
 import { chunksFromSections, chunksFromTable } from './chunker';
 import { chatJson, embed, hasAI } from './ai';
 import { estimateTokens } from '../utils';
+import { enqueueOnce } from './queue';
 
 // The full ingestion pipeline, run by the background worker:
 //   1. fetch original file from object storage to a temp file
@@ -20,15 +21,16 @@ import { estimateTokens } from '../utils';
 // A document is never marked COMPLETED unless its content and chunks exist.
 
 // Extraction gate: after a document reaches a terminal state, resolve any
-// PENDING extraction task waiting on it. Under the first-open run model the
-// run itself waits for the user to open the task (POST
-// /extraction-tasks/:taskId/start) — this gate only FAILS a task that can
-// never run because a source document failed or needs review (e.g. scanned),
-// so a never-started task never hangs forever on a dead document.
+// PENDING extraction task waiting on it. Under the first-open run model a
+// task runs only after the user opens it — but if they opened it while its
+// documents were still processing (the start route stamps startRequestedAt),
+// the run fires here the moment every document completes, so one open is
+// enough. Tasks never opened keep waiting; a task whose document died
+// (failed, or needs review — e.g. scanned) fails fast with a clear reason.
 async function settlePendingExtractions(workspaceId: string, documentId: string): Promise<void> {
   const pending = await prisma.extractionTask.findMany({
     where: { workspaceId, status: 'PENDING', deletedAt: null },
-    select: { id: true, documentIds: true },
+    select: { id: true, documentIds: true, firstRunAt: true, startRequestedAt: true },
   });
   for (const t of pending) {
     const ids = (t.documentIds as string[]) || [];
@@ -46,9 +48,12 @@ async function settlePendingExtractions(workspaceId: string, documentId: string)
         where: { id: t.id },
         data: { status: 'FAILED', error: 'A source document could not be processed (failed, or needs review — e.g. scanned). Fix or replace the document, then use Re-extract.' },
       });
+    } else if (!t.firstRunAt && t.startRequestedAt) {
+      // The user already opened this task; its last document just became
+      // ready — start the run now, no reopen needed. enqueueOnce dedupes
+      // against a run the start route may have already queued.
+      await enqueueOnce('RUN_EXTRACTION', { taskId: t.id });
     }
-    // All documents ready: nothing to do here — the run starts when the user
-    // first opens the task. The start route re-checks document readiness.
   }
 }
 

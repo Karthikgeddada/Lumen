@@ -534,6 +534,10 @@ model ExtractionTask {
   // (the worker claims the job). Null = never run — the task's first open is
   // what triggers the run; only Re-extract runs it again afterwards.
   firstRunAt  DateTime?
+  // Set when the user opens a never-run task whose documents are still
+  // processing. The extraction gate (processing.ts) fires the run the moment
+  // every document completes — one open is enough, no reopen required.
+  startRequestedAt DateTime?
   deletedAt   DateTime?
 
   workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)

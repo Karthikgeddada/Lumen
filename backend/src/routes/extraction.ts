@@ -305,13 +305,20 @@ router.post(
     // Already started (or settled): nothing to do — the stored run info shows.
     if (task.firstRunAt || task.status !== 'PENDING') return res.json({ ok: true, started: false });
     // Source documents must be ready; a Stored document still processing
-    // would make the run come back empty. The next open after processing
-    // completes starts it (firstRunAt is still null).
+    // would make the run come back empty. Stamp the intent so the gate in
+    // processing.ts fires the run the moment every document completes —
+    // one open is enough, the user never has to reopen the task.
     const ids = (task.documentIds as string[]) || [];
     const unready = await prisma.document.count({
       where: { id: { in: ids }, deletedAt: null, status: { not: 'COMPLETED' } },
     });
-    if (unready > 0) return res.json({ ok: true, started: false, reason: 'documents-processing' });
+    if (unready > 0) {
+      await prisma.extractionTask.update({
+        where: { id: task.id },
+        data: { startRequestedAt: task.startRequestedAt ?? new Date() },
+      });
+      return res.json({ ok: true, started: false, reason: 'documents-processing' });
+    }
     await enqueueOnce('RUN_EXTRACTION', { taskId: task.id });
     await audit({ workspaceId: task.workspaceId, actorId: req.auth!.userId, action: 'extraction.start', targetType: 'extraction_task', targetId: task.id, meta: { name: task.name } });
     res.json({ ok: true, started: true });

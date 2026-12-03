@@ -365,7 +365,7 @@ const STAGES: { key: string; label: string }[] = [
   { key: 'DONE', label: 'Done' },
 ];
 
-function ProgressPipeline({ progress, status }: { progress: Progress | null; status: string }) {
+function ProgressPipeline({ progress, status, pendingStart }: { progress: Progress | null; status: string; pendingStart?: boolean }) {
   if (!progress && status !== 'PENDING' && status !== 'RUNNING') return null;
   const stageIdx = Math.max(0, STAGES.findIndex((s) => s.key === progress?.stage));
   const done = status === 'COMPLETED';
@@ -396,7 +396,9 @@ function ProgressPipeline({ progress, status }: { progress: Progress | null; sta
       </div>
       {!done ? (
         <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 8 }}>
-          {progress?.detail ?? 'Waiting for an extraction worker — usually starts within a few seconds…'}
+          {progress?.detail ?? (pendingStart
+            ? 'The extraction starts automatically as soon as its documents finish processing.'
+            : 'Waiting for an extraction worker — usually starts within a few seconds…')}
         </div>
       ) : null}
       <style>{'@keyframes lumen-pulse { 0%,100% { opacity: 1 } 50% { opacity: .55 } }'}</style>
@@ -485,7 +487,7 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
     api<{ started: boolean; reason?: string }>(`/api/extraction-tasks/${taskId}/start`, { method: 'POST' })
       .then((res) => {
         if (!res.started && res.reason === 'documents-processing') {
-          setStartNote('Source documents are still processing — the extraction will start automatically the next time you open this task once they are ready.');
+          setStartNote('Source documents are still processing — the extraction will start automatically as soon as they are ready.');
         }
         mutate();
       })
@@ -586,7 +588,7 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
             </div>
           ) : null}
 
-          <ProgressPipeline progress={task.progress} status={task.status} />
+          <ProgressPipeline progress={task.progress} status={task.status} pendingStart={task.status === 'PENDING' && !task.firstRunAt} />
           {task.status === 'COMPLETED' && task.overview ? <TaskOverview overview={task.overview} /> : null}
           {task.status === 'FAILED' && task.error ? (
             <div className="card" style={{ marginBottom: 14, padding: '10px 14px', borderColor: 'var(--warn)' }}>
