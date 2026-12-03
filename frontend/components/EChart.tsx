@@ -32,21 +32,23 @@ echarts.use([
   CanvasRenderer,
 ]);
 
-// Colors from app/globals.css — keep in sync.
+// Colors from app/globals.css — keep in sync. Series colors are one
+// step more vivid than their text-token counterparts (like status dots):
+// charts read at a glance, text reads at length.
 export const CHART = {
   blue: '#0071e3',
-  blueDark: '#0062c4',
-  blueLight: '#a9cffa',
-  blueTint: '#eaf3ff',
+  blueDark: '#0063c4',
+  blueLight: '#a9cdf0',
+  blueTint: '#e9f2fd',
   success: '#1d9e44',
-  successBg: '#e7f5ec',
+  successBg: '#e8f6ec',
   warning: '#b7791f',
-  warningBg: '#fff3dd',
+  warningBg: '#fdf3e3',
   error: '#d93025',
-  errorBg: '#fdebe9',
-  textMuted: '#6e6e73',
+  errorBg: '#fdeceb',
+  textMuted: '#86868b',
   surface: '#ffffff',
-  hairline: '#e8e8ed',
+  hairline: '#e6e6eb',
 };
 
 // A small shared base so every chart on the site feels the same: modest

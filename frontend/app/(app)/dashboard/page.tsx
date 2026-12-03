@@ -9,7 +9,7 @@ import {
 import { api } from '../../../lib/api';
 import { useWorkspace } from '../../../lib/workspace';
 import {
-  DocStatusBadge, DemoTag, EmptyState, LoadingBlock, Avatar,
+  DocStatusBadge, DemoTag, EmptyState, DashboardSkeleton, Avatar,
   formatDate, timeAgo, formatBytes,
 } from '../../../components/ui';
 import EChart, { CHART, type EChartOption } from '../../../components/EChart';
@@ -152,7 +152,7 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {isLoading ? <LoadingBlock /> : null}
+      {isLoading ? <DashboardSkeleton /> : null}
       {error ? (
         <div className="badge badge-error">Could not load the dashboard — the API may be unreachable.</div>
       ) : null}

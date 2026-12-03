@@ -8,7 +8,7 @@ import {
   LayoutGrid, Library, MessagesSquare, ClipboardCheck, FileSpreadsheet,
   LineChart, Settings, Search, Bell, ChevronsUpDown, Plus, LogOut,
   Check, FileText, PanelLeftClose, PanelLeftOpen, Scale, Gauge,
-  Briefcase, FileBarChart,
+  Briefcase, FileBarChart, Upload,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { useWorkspace } from '../lib/workspace';
@@ -126,6 +126,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className={`shell ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
       <aside className="sidebar">
+        <div className="sidebar-inner">
         <div className="sidebar-brand">
           <span className="mark">L</span> Lumen
         </div>
@@ -146,7 +147,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <ChevronsUpDown size={13} color="var(--text-muted)" />
           </button>
           {wsMenu ? (
-            <div className="card" style={{ position: 'absolute', top: 40, left: 4, right: 4, zIndex: 60, padding: 5, boxShadow: 'var(--shadow-3)' }}>
+            <div className="card menu" style={{ position: 'absolute', top: 40, left: 4, right: 4, zIndex: 60, padding: 5, boxShadow: 'var(--shadow-3)' }}>
               {workspaces.map((m) => (
                 <button key={m.workspace.id} className="nav-item" style={{ width: '100%', border: 'none', background: 'transparent', cursor: 'pointer' }}
                   onClick={() => { switchTo(m.workspace.id); setWsMenu(false); }}>
@@ -201,6 +202,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <Plus size={15.5} strokeWidth={1.9} /> Upload document
           </Link>
         </div>
+        </div>
       </aside>
 
       <div className="main">
@@ -215,7 +217,7 @@ export function Shell({ children }: { children: ReactNode }) {
             {sidebarOpen ? <PanelLeftClose size={16} strokeWidth={1.9} /> : <PanelLeftOpen size={16} strokeWidth={1.9} />}
           </button>
           <button className="btn btn-ghost btn-sm" onClick={() => setSearchOpen(true)} style={{ gap: 8, color: 'var(--text-muted)', width: 220, justifyContent: 'flex-start' }}>
-            <Search size={14} /> Search documents…
+            <Search size={14} /> Search or jump to…
             <span className="mono" style={{ marginLeft: 'auto', fontSize: 10.5, opacity: 0.7 }}>⌘K</span>
           </button>
 
@@ -233,7 +235,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 ) : null}
               </button>
               {notifMenu ? (
-                <div className="card" style={{ position: 'absolute', right: 0, top: 40, width: 320, zIndex: 60, boxShadow: 'var(--shadow-3)' }}>
+                <div className="card menu" style={{ position: 'absolute', right: 0, top: 40, width: 320, zIndex: 60, boxShadow: 'var(--shadow-3)' }}>
                   <div className="card-header">
                     <div className="card-title">Notifications</div>
                     {unread > 0 ? <button className="btn btn-ghost btn-sm" onClick={markAllRead}>Mark all read</button> : null}
@@ -266,7 +268,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 {user ? <Avatar first={user.firstName} last={user.lastName} /> : null}
               </button>
               {userMenu ? (
-                <div className="card" style={{ position: 'absolute', right: 0, top: 40, width: 230, zIndex: 60, padding: 5, boxShadow: 'var(--shadow-3)' }}>
+                <div className="card menu" style={{ position: 'absolute', right: 0, top: 40, width: 230, zIndex: 60, padding: 5, boxShadow: 'var(--shadow-3)' }}>
                   <div style={{ padding: '9px 10px', borderBottom: '1px solid var(--border)', marginBottom: 4 }}>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{user?.firstName} {user?.lastName}</div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user?.email}</div>
@@ -286,18 +288,34 @@ export function Shell({ children }: { children: ReactNode }) {
         {children}
       </div>
 
-      {/* Global search modal */}
+      {/* Command palette — search + jump */}
       {searchOpen ? (
-        <GlobalSearch workspaceId={workspace?.workspace.id} onClose={() => setSearchOpen(false)} query={query} setQuery={setQuery} />
+        <CommandPalette workspaceId={workspace?.workspace.id} onClose={() => setSearchOpen(false)} query={query} setQuery={setQuery} />
       ) : null}
     </div>
   );
 }
 
-function GlobalSearch({ workspaceId, onClose, query, setQuery }: {
+interface PaletteItem {
+  key: string;
+  group: string;
+  label: string;
+  sub?: string | null;
+  icon: ReactNode;
+  hint?: string | null;
+  run: () => void;
+}
+
+/* Cmd/Ctrl+K — the one place to go anywhere, find any document, or run
+   a common action. Keyboard-first: arrows navigate, Enter opens, esc
+   closes. Document and passage results come from the same search API
+   the old modal used — nothing is invented here. */
+function CommandPalette({ workspaceId, onClose, query, setQuery }: {
   workspaceId?: string; onClose: () => void; query: string; setQuery: (q: string) => void;
 }) {
   const router = useRouter();
+  const [sel, setSel] = useState(0);
+
   const { data } = useSWR(
     workspaceId && query.trim().length >= 2
       ? `/api/workspaces/${workspaceId}/search?q=${encodeURIComponent(query)}`
@@ -306,6 +324,63 @@ function GlobalSearch({ workspaceId, onClose, query, setQuery }: {
     { keepPreviousData: true },
   );
 
+  // Every page and two common actions — filtered by the query like
+  // everything else, and shown even before typing begins.
+  const navActions: PaletteItem[] = [
+    { key: 'go-dashboard', group: 'Go to', label: 'Dashboard', icon: <LayoutGrid size={15} />, run: () => router.push('/dashboard') },
+    { key: 'go-portfolio', group: 'Go to', label: 'Portfolio', icon: <Briefcase size={15} />, run: () => router.push('/portfolio') },
+    { key: 'go-covenants', group: 'Go to', label: 'Covenants', icon: <Scale size={15} />, run: () => router.push('/covenants') },
+    { key: 'go-analytics', group: 'Go to', label: 'Analytics', icon: <LineChart size={15} />, run: () => router.push('/analytics') },
+    { key: 'go-reports', group: 'Go to', label: 'Reports', icon: <FileBarChart size={15} />, run: () => router.push('/reports') },
+    { key: 'go-library', group: 'Go to', label: 'Data Room', icon: <Library size={15} />, run: () => router.push('/library') },
+    { key: 'go-extraction', group: 'Go to', label: 'Extraction & Review', icon: <ClipboardCheck size={15} />, run: () => router.push('/extraction') },
+    { key: 'go-questionnaires', group: 'Go to', label: 'Questionnaires', icon: <FileSpreadsheet size={15} />, run: () => router.push('/questionnaires') },
+    { key: 'go-assistant', group: 'Go to', label: 'Assistant', icon: <MessagesSquare size={15} />, run: () => router.push('/assistant') },
+    { key: 'go-quality', group: 'Go to', label: 'Data Quality', icon: <Gauge size={15} />, run: () => router.push('/quality') },
+    { key: 'go-settings', group: 'Go to', label: 'Settings', icon: <Settings size={15} />, run: () => router.push('/settings') },
+    { key: 'act-upload', group: 'Actions', label: 'Upload a document', icon: <Upload size={15} />, run: () => router.push('/library?upload=1') },
+    { key: 'act-workspace', group: 'Actions', label: 'Create a workspace', icon: <Plus size={15} />, run: () => router.push('/onboarding?create=1') },
+  ];
+
+  const q = query.trim().toLowerCase();
+  const actions = q.length === 0 ? navActions : navActions.filter((i) => i.label.toLowerCase().includes(q));
+
+  const documents: PaletteItem[] = (data?.documents ?? []).map((d) => ({
+    key: d.id, group: 'Documents', label: d.name, sub: null,
+    icon: <FileText size={15} color="var(--text-muted)" />,
+    hint: d.pageCount ? `${d.pageCount} pp` : 'sheet',
+    run: () => router.push(`/documents/${d.id}`),
+  }));
+  const passages: PaletteItem[] = (data?.passages ?? []).map((p) => ({
+    key: p.chunkId, group: 'Passages',
+    label: `${p.documentName} · ${p.page ? `p. ${p.page}` : p.sheet ? `sheet “${p.sheet}”` : 'text'}`,
+    sub: p.excerpt,
+    icon: <FileText size={15} color="var(--blue)" style={{ marginTop: 2 }} />,
+    run: () => router.push(`/documents/${p.documentId}`),
+  }));
+
+  const items = [...actions, ...documents, ...passages];
+
+  // New results → reset the cursor to the top.
+  useEffect(() => { setSel(0); }, [query, data]);
+
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSel((s) => Math.min(s + 1, Math.max(items.length - 1, 0)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSel((s) => Math.max(s - 1, 0));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const it = items[sel];
+      if (it) { onClose(); it.run(); }
+    } else if (e.key === 'Escape') {
+      onClose();
+    }
+  };
+
+  let lastGroup = '';
   return (
     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal" style={{ maxWidth: 560, padding: 0 }}>
@@ -313,48 +388,68 @@ function GlobalSearch({ workspaceId, onClose, query, setQuery }: {
           <Search size={16} color="var(--text-muted)" />
           <input
             autoFocus
+            onKeyDown={onKey}
             className="input" style={{ border: 'none', boxShadow: 'none', background: 'transparent', fontSize: 15 }}
-            placeholder="Search document names and content…"
+            placeholder="Search documents and passages, or jump to a page…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label="Command palette"
           />
+          <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', flexShrink: 0 }}>esc</span>
         </div>
         <div style={{ maxHeight: 440, overflowY: 'auto', padding: 8 }}>
-          {query.trim().length < 2 ? (
-            <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-              Type at least two characters. Results cover document names and every passage inside processed documents.
-            </div>
-          ) : !data ? (
+          {q.length >= 2 && !data ? (
             <div style={{ padding: 24, display: 'flex', justifyContent: 'center' }}><div className="spinner" /></div>
-          ) : (
-            <>
-              {data.documents.length === 0 && data.passages.length === 0 ? (
-                <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-                  No matches in this workspace.
-                </div>
-              ) : null}
-              {data.documents.map((d) => (
-                <button key={d.id} className="nav-item" style={{ width: '100%', border: 'none', background: 'transparent', cursor: 'pointer' }}
-                  onClick={() => { onClose(); router.push(`/documents/${d.id}`); }}>
-                  <FileText size={15} color="var(--text-muted)" />
-                  <span style={{ flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.name}</span>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{d.pageCount ? `${d.pageCount} pp` : 'sheet'}</span>
-                </button>
-              ))}
-              {data.passages.map((p) => (
-                <button key={p.chunkId} className="nav-item" style={{ width: '100%', border: 'none', background: 'transparent', cursor: 'pointer', alignItems: 'flex-start', padding: '10px 9px' }}
-                  onClick={() => { onClose(); router.push(`/documents/${p.documentId}`); }}>
-                  <FileText size={15} color="var(--blue)" style={{ marginTop: 2, flexShrink: 0 }} />
-                  <span style={{ flex: 1, textAlign: 'left' }}>
-                    <span style={{ display: 'block', fontSize: 12.5, fontWeight: 590, color: 'var(--text-primary)' }}>
-                      {p.documentName} · {p.page ? `p. ${p.page}` : p.sheet ? `sheet “${p.sheet}”` : 'text'}
-                    </span>
-                    <span style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginTop: 3, lineHeight: 1.45 }}>{p.excerpt}</span>
+          ) : null}
+          {items.length === 0 ? (
+            q.length >= 2 ? (
+              <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
+                No matches in this workspace.
+              </div>
+            ) : (
+              <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
+                Nothing to show yet.
+              </div>
+            )
+          ) : null}
+          {items.map((it, i) => {
+            const header = it.group !== lastGroup ? it.group : null;
+            lastGroup = it.group;
+            return (
+              <div key={it.key}>
+                {header ? <div className="nav-label" style={{ margin: '8px 4px 4px' }}>{header}</div> : null}
+                <button
+                  className={`nav-item ${i === sel ? 'cmdk-sel' : ''}`}
+                  style={{
+                    width: '100%', border: 'none', background: 'transparent', cursor: 'pointer',
+                    alignItems: it.sub ? 'flex-start' : 'center',
+                    ...(it.sub ? { padding: '10px 9px' } : null),
+                  }}
+                  onMouseEnter={() => setSel(i)}
+                  onClick={() => { onClose(); it.run(); }}
+                >
+                  {it.icon}
+                  <span style={{ flex: 1, textAlign: 'left', minWidth: 0 }}>
+                    <span
+                      style={{
+                        display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                        fontSize: it.sub ? 12.5 : undefined, fontWeight: it.sub ? 590 : undefined,
+                      }}
+                    >{it.label}</span>
+                    {it.sub ? (
+                      <span style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginTop: 3, lineHeight: 1.45 }}>{it.sub}</span>
+                    ) : null}
                   </span>
+                  {it.hint ? <span style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>{it.hint}</span> : null}
                 </button>
-              ))}
-            </>
-          )}
+              </div>
+            );
+          })}
+        </div>
+        <div style={{ borderTop: '1px solid var(--border)', padding: '8px 18px', fontSize: 11, color: 'var(--text-muted)', display: 'flex', gap: 14 }}>
+          <span>↑↓ navigate</span>
+          <span>↵ open</span>
+          <span>esc close</span>
         </div>
       </div>
     </div>

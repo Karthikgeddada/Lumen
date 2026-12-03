@@ -1,7 +1,7 @@
 'use client';
 
-import { type ReactNode } from 'react';
-import { AlertCircle } from 'lucide-react';
+import { useEffect, useRef, type ReactNode } from 'react';
+import { AlertCircle, X } from 'lucide-react';
 
 export function Spinner({ size = 18 }: { size?: number }) {
   return <div className="spinner" style={{ width: size, height: size }} />;
@@ -11,6 +11,68 @@ export function LoadingBlock({ label = 'Loading…' }: { label?: string }) {
   return (
     <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'center', padding: 40, color: 'var(--text-muted)', fontSize: 13 }}>
       <Spinner /> {label}
+    </div>
+  );
+}
+
+/* ── Skeletons ─ placeholders that render ONLY while a real request is
+   in flight. They show shape, never simulated progress or fake data. ── */
+
+export function Skeleton({ w, h, radius }: { w?: number | string; h?: number | string; radius?: number }) {
+  return (
+    <div
+      className="skeleton"
+      style={{ width: w ?? '100%', height: h ?? 12, ...(radius != null ? { borderRadius: radius } : null) }}
+    />
+  );
+}
+
+export function SkeletonKpis({ count = 4 }: { count?: number }) {
+  return (
+    <div className="grid-kpi">
+      {Array.from({ length: count }, (_, i) => (
+        <div key={i} className="card card-pad">
+          <Skeleton h={10} w="42%" />
+          <div style={{ height: 10 }} />
+          <Skeleton h={26} w="62%" radius={6} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function SkeletonTable({ rows = 6 }: { rows?: number }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} style={{ display: 'flex', gap: 14 }}>
+          <Skeleton h={11} w="36%" />
+          <Skeleton h={11} w="20%" />
+          <Skeleton h={11} w="14%" />
+          <Skeleton h={11} w="16%" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* The dashboard's own silhouette: KPI band, one chart card, one list card. */
+export function DashboardSkeleton() {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <SkeletonKpis />
+      <div className="grid-2">
+        <div className="card card-pad">
+          <Skeleton h={12} w="30%" />
+          <div style={{ height: 16 }} />
+          <Skeleton h={150} radius={8} />
+        </div>
+        <div className="card card-pad">
+          <Skeleton h={12} w="30%" />
+          <div style={{ height: 16 }} />
+          <SkeletonTable rows={5} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -29,14 +91,38 @@ export function EmptyState({ icon, title, sub, action }: { icon?: ReactNode; tit
 export function Modal({ open, onClose, title, children, width = 480 }: {
   open: boolean; onClose: () => void; title?: string; children: ReactNode; width?: number;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Escape closes; focus moves into the dialog so keyboard users land
+  // inside it rather than on the page behind the scrim.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    dialogRef.current?.focus();
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ maxWidth: width }}>
+      <div
+        className="modal"
+        style={{ maxWidth: width }}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title ?? 'Dialog'}
+        ref={dialogRef}
+        tabIndex={-1}
+      >
         {title ? (
           <div className="card-header">
             <div className="card-title">{title}</div>
-            <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close" style={{ padding: '0 8px' }}>×</button>
+            <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close dialog" style={{ padding: '0 8px' }}>
+              <X size={15} />
+            </button>
           </div>
         ) : null}
         <div style={{ padding: 20 }}>{children}</div>

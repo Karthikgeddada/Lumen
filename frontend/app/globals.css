@@ -1,66 +1,94 @@
 /* ═══════════════════════════════════════════════════════════════════
-   LUMEN DOCUMENT INTELLIGENCE — Design System
-   Databricks-style: cool grays, white rail, blue active states,
-   orange brand accents, 6/8/12/16 radii, whisper-quiet shadows.
+   LUMEN 2.0 — Design System
+   Apple-inspired: white surfaces on a quiet gray canvas, system
+   typography, one controlled blue accent, 8/12/14/18 radii,
+   spring-eased motion. Simplicity on the surface, intelligence
+   underneath.
    ═══════════════════════════════════════════════════════════════ */
 
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,100..1000&display=swap');
+/* No web fonts: the platform system stack is the product's voice —
+   SF on macOS/iOS, Segoe on Windows. Faster, licensed, native. */
 
-/* Databricks design language: cool grays, white rail, navy text,
-   #1B66C9 product blue, #FF3621 brand orange (logo only). */
+/* One accent (#0071e3), Apple-neutral grays, orange kept brand-only
+   (the logo mark). */
 :root {
-  /* Surfaces — pure white canvas and rail (user-specified) */
-  --bg: #ffffff;
-  --surface: #ffffff;
-  --sunken: #eef1f2;
-  --sidebar: #ffffff;
-  --brand-orange: #ff3621;
+  /* ── Surfaces — white cards floating on Apple's cool-gray canvas ── */
+  --bg: #f5f5f7;            /* app canvas */
+  --surface: #ffffff;       /* elevated cards, menus, inputs */
+  --sunken: #ededef;        /* inset fills, quiet hovers */
+  --sidebar: #f5f5f7;       /* vibrancy rail, separated by hairline */
+  --card: #ffffff;          /* alias — pages already reference it */
+  --brand-orange: #ff3621;  /* logo mark only */
 
-  /* Text — navy-tinted grays */
-  --text-primary: #1b3139;
-  --text-secondary: #3e5159;
-  --text-muted: #64757c;
+  /* ── Text — Apple neutrals ── */
+  --text-primary: #1d1d1f;
+  --text-secondary: #51535a;
+  --text-muted: #86868b;
 
-  /* Lines */
-  --border: #e3e7e9;
-  --border-strong: #ccd3d6;
+  /* ── Lines ── */
+  --border: #e6e6eb;
+  --border-strong: #d2d2d7;
 
-  /* Primary — Databricks product blue; orange is brand-only */
-  --blue: #1b66c9;
-  --blue-dark: #1558ad;
-  --blue-tint: #e8f1fb;
-  --blue-light: #a5c8f0;
-  --blue-text: #1558ad;
+  /* ── Accent — controlled Apple blue ── */
+  --accent: #0071e3;        /* alias of --blue — pages reference it */
+  --blue: #0071e3;
+  --blue-dark: #0063c4;     /* pressed / hovered primary */
+  --blue-tint: #e9f2fd;     /* selected nav, quiet fills */
+  --blue-light: #a9cdf0;    /* selection borders */
+  --blue-text: #0063c4;     /* links, tint foreground */
 
-  /* Status */
-  --success: #17703b;
-  --success-bg: #e7f5ec;
-  --warning: #935000;
-  --warning-bg: #fff3dd;
-  --error: #bf3326;
-  --error-bg: #fdebe9;
+  /* ── Status — text-safe foregrounds over soft washes ── */
+  --success: #1a7f37;
+  --success-bg: #e8f6ec;
+  --warning: #9a5b00;
+  --warning-bg: #fdf3e3;
+  --warn: #9a5b00;          /* alias — pages reference it */
+  --error: #d0342c;
+  --error-bg: #fdeceb;
   --graphite: #3a3a3f;
 
-  /* Radii hierarchy — Databricks uses tighter corners */
-  --r-sm: 6px;
-  --r-md: 8px;
-  --r-lg: 12px;
-  --r-xl: 16px;
+  /* ── Radii — 8 controls, 12 cards, 14 modals, 18 large ── */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 14px;
+  --r-xl: 18px;
 
-  /* Shadows — subtle, never heavy */
-  --shadow-1: 0 1px 2px rgba(29, 29, 31, 0.04), 0 0 0 1px rgba(29, 29, 31, 0.03);
-  --shadow-2: 0 4px 14px rgba(29, 29, 31, 0.07), 0 0 0 1px rgba(29, 29, 31, 0.03);
-  --shadow-3: 0 12px 40px rgba(29, 29, 31, 0.12), 0 0 0 1px rgba(29, 29, 31, 0.04);
+  /* ── Shadows — whisper elevation; a hairline keeps white-on-white legible ── */
+  --shadow-1: 0 1px 2px rgba(16, 17, 20, 0.03), 0 0 0 1px rgba(16, 17, 20, 0.045);
+  --shadow-2: 0 2px 8px rgba(16, 17, 20, 0.06), 0 0 0 1px rgba(16, 17, 20, 0.05);
+  --shadow-3: 0 16px 44px rgba(16, 17, 20, 0.18), 0 0 0 1px rgba(16, 17, 20, 0.06);
 
-  /* Type */
-  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, Inter,
-    "Segoe UI", system-ui, sans-serif;
+  /* ── Type — Apple system stack, no web fonts ── */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue",
+    system-ui, sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
 
-  /* Layout */
+  /* ── Motion — durations and curves; springs restrained, never bouncy ── */
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);           /* glide — sheets, sidebars */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);       /* decelerate — iOS-like */
+  --ease-spring: cubic-bezier(0.34, 1.26, 0.44, 1);/* gentle overshoot — menus */
+  --dur-press: 80ms;
+  --dur-fast: 140ms;
+  --dur-base: 220ms;
+  --dur-slow: 340ms;
+
+  /* ── Focus ── */
+  --focus-ring: 0 0 0 3.5px rgba(0, 113, 227, 0.22);
+
+  /* ── Component heights ── */
+  --h-btn: 36px;
+  --h-btn-sm: 30px;
+  --h-input: 38px;
+  --h-toolbar: 34px;
+
+  /* ── Z layers ── */
+  --z-sticky: 40;
+  --z-menu: 60;
+  --z-modal: 100;
+
+  /* ── Layout ── */
   --sidebar-w: 232px;
   --topbar-h: 56px;
-  --ease: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 /* ── Reset ─────────────────────────────────────────────────────── */
@@ -82,22 +110,24 @@ a { color: var(--blue-text); text-decoration: none; }
 a:hover { text-decoration: underline; }
 button { font-family: inherit; font-size: inherit; }
 input, select, textarea { font-family: inherit; font-size: inherit; }
-::selection { background: var(--blue-light); }
+::selection { background: rgba(0, 113, 227, 0.18); }
 
 .mono { font-family: var(--font-mono); font-size: 0.92em; letter-spacing: -0.01em; }
 
 /* ── Buttons ────────────────────────────────────────────────────── */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-  height: 36px; padding: 0 15px;
+  height: var(--h-btn); padding: 0 15px;
   border: none; border-radius: var(--r-sm);
   font-size: 13.5px; font-weight: 590; letter-spacing: -0.01em;
-  cursor: pointer; user-select: none;
-  transition: background 0.18s var(--ease), transform 0.08s var(--ease), box-shadow 0.18s var(--ease);
-  white-space: nowrap;
+  cursor: pointer; user-select: none; white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease), transform var(--dur-press) var(--ease);
 }
-.btn:active { transform: scale(0.98); }
-.btn:disabled { opacity: 0.45; cursor: default; transform: none; }
+/* Press: a quick, quiet settle — never a bounce. */
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:disabled { opacity: 0.4; cursor: default; transform: none; }
+.btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .btn-primary { background: var(--blue); color: #fff; }
 .btn-primary:hover:not(:disabled) { background: var(--blue-dark); }
 .btn-secondary {
@@ -109,7 +139,7 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .btn-ghost:hover:not(:disabled) { background: rgba(29, 29, 31, 0.05); color: var(--text-primary); }
 .btn-danger { background: var(--surface); color: var(--error); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .btn-danger:hover:not(:disabled) { background: var(--error-bg); }
-.btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; border-radius: 7px; }
+.btn-sm { height: var(--h-btn-sm); padding: 0 11px; font-size: 12.5px; border-radius: 7px; }
 .btn-lg { height: 44px; padding: 0 22px; font-size: 15px; border-radius: 10px; }
 .btn-block { width: 100%; }
 
@@ -120,16 +150,16 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
   letter-spacing: 0.01em;
 }
 .input, .select, .textarea {
-  width: 100%; height: 38px; padding: 0 12px;
+  width: 100%; height: var(--h-input); padding: 0 12px;
   background: var(--surface); color: var(--text-primary);
   border: 1px solid var(--border-strong); border-radius: var(--r-sm);
   outline: none; font-size: 14px;
-  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .textarea { height: auto; min-height: 84px; padding: 10px 12px; resize: vertical; line-height: 1.55; }
 .input:focus, .select:focus, .textarea:focus {
   border-color: var(--blue);
-  box-shadow: 0 0 0 3.5px rgba(27, 102, 201, 0.16);
+  box-shadow: var(--focus-ring);
 }
 .input::placeholder, .textarea::placeholder { color: var(--text-muted); opacity: 0.75; }
 .input[aria-invalid="true"] { border-color: var(--error); }
@@ -159,7 +189,7 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
   box-shadow: none;
 }
 .select-quiet:hover:not(:focus) { background-color: var(--sunken); border-color: var(--border-strong); }
-.select-quiet:focus { background-color: var(--surface); border-color: var(--blue); box-shadow: 0 0 0 3px rgba(27, 102, 201, 0.14); }
+.select-quiet:focus { background-color: var(--surface); border-color: var(--blue); box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.16); }
 
 /* ── Cards & panels ────────────────────────────────────────────── */
 .card {
@@ -167,6 +197,11 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
   border-radius: var(--r-md);
   box-shadow: var(--shadow-1);
 }
+/* Opt-in lift for clickable summary cards — never on data tables. */
+.card-hover {
+  transition: box-shadow var(--dur-base) var(--ease), transform var(--dur-base) var(--ease);
+}
+.card-hover:hover { box-shadow: var(--shadow-2); transform: translateY(-1px); }
 .card-pad { padding: 20px 22px; }
 .card-header {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -198,7 +233,7 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .table .select, .table .input { max-width: 100%; }
 .table tr:last-child td { border-bottom: none; }
 .table tbody tr { transition: background 0.12s; }
-.table tbody tr:hover { background: rgba(29, 29, 31, 0.018); }
+.table tbody tr:hover { background: rgba(16, 17, 20, 0.028); }
 .table td.strong, .table td:first-child { color: var(--text-primary); font-weight: 520; }
 /* Apple-style table inset: content breathes away from the card edges. */
 .table th:first-child, .table td:first-child { padding-left: 16px; }
@@ -236,23 +271,24 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 .badge-neutral { background: var(--sunken); color: var(--text-secondary); }
 .badge-blue { background: var(--blue-tint); color: var(--blue-text); }
 .badge-success { background: var(--success-bg); color: var(--success); }
-.badge-warning { background: var(--warning-bg); color: var(--warning); }
+.badge-warning, .badge-warn { background: var(--warning-bg); color: var(--warning); }
 .badge-error { background: var(--error-bg); color: var(--error); }
 .badge-demo { background: var(--blue-tint); color: var(--blue-text); border: 1px dashed var(--blue-light); }
 
-/* Status dots */
+/* Status dots — vivid fills for glanceable status (text-safe colors
+   live on the badges); never used for text. */
 .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-.dot-success { background: #2fa461; }
-.dot-warning { background: #d09010; }
-.dot-error { background: #e0462f; }
+.dot-success { background: #30b152; }
+.dot-warning { background: #f0a020; }
+.dot-error { background: #e5484d; }
 .dot-blue { background: var(--blue); }
 .dot-idle { background: var(--border-strong); }
 
 /* ── App shell ──────────────────────────────────────────────────── */
 .shell { display: flex; min-height: 100vh; background: var(--bg); }
-/* Collapsed via the topbar toggle — main content takes the full width. */
-.shell.sidebar-collapsed .sidebar { display: none; }
-
+/* Collapsed via the topbar toggle — the rail glides shut while its
+   content holds width and fades (see .sidebar-inner), so labels never
+   squish mid-transition. Main content takes the full width. */
 .sidebar {
   width: var(--sidebar-w); flex-shrink: 0;
   background: var(--sidebar);
@@ -260,7 +296,17 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
   display: flex; flex-direction: column;
   position: sticky; top: 0; height: 100vh;
   padding: 0 10px;
+  overflow: hidden;
+  transition: width var(--dur-slow) var(--ease), padding var(--dur-slow) var(--ease),
+    border-color var(--dur-slow) var(--ease);
 }
+.shell.sidebar-collapsed .sidebar { width: 0; padding: 0; border-right-color: transparent; }
+.sidebar-inner {
+  width: var(--sidebar-w); min-width: var(--sidebar-w); height: 100%;
+  display: flex; flex-direction: column;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.shell.sidebar-collapsed .sidebar-inner { opacity: 0; }
 .sidebar-brand {
   display: flex; align-items: center; gap: 9px;
   height: var(--topbar-h); padding: 0 8px; margin-bottom: 6px;
@@ -300,9 +346,10 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
   border-radius: var(--r-sm);
   color: var(--text-secondary); font-size: 13.5px; font-weight: 520;
   text-decoration: none;
-  transition: background 0.14s var(--ease), color 0.14s var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.nav-item:hover { background: rgba(27, 49, 57, 0.05); color: var(--text-primary); text-decoration: none; }
+.nav-item:hover { background: rgba(29, 29, 31, 0.05); color: var(--text-primary); text-decoration: none; }
+.nav-item:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .nav-item.active { background: var(--blue-tint); color: var(--blue-text); font-weight: 600; box-shadow: none; }
 .nav-item.active svg { color: var(--blue); }
 .nav-item .count {
@@ -319,19 +366,24 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
   height: var(--topbar-h);
-  background: rgba(255, 255, 255, 0.85);
-  backdrop-filter: saturate(1.4) blur(12px);
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: saturate(1.4) blur(16px);
+  -webkit-backdrop-filter: saturate(1.4) blur(16px);
   border-bottom: 1px solid var(--border);
   display: flex; align-items: center; gap: 14px;
   padding: 0 22px;
-  position: sticky; top: 0; z-index: 40;
+  position: sticky; top: 0; z-index: var(--z-sticky);
 }
+/* Each page's content mounts fresh on route change — a single quiet
+   rise signals arrival without slowing anything down. */
 .content {
   padding: 26px 30px 60px;
   max-width: 1240px;
   width: 100%;
   margin: 0 auto;
+  animation: page-in var(--dur-slow) var(--ease);
 }
+@keyframes page-in { from { opacity: 0; transform: translateY(5px); } }
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .page-title { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
 .page-desc { font-size: 13px; color: var(--text-muted); margin-top: 3px; }
@@ -372,7 +424,7 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 .auth-sub { font-size: 13.5px; color: var(--text-muted); text-align: center; margin-top: 6px; }
 .auth-foot { font-size: 12.5px; color: var(--text-muted); text-align: center; margin-top: 22px; }
 
-/* ── Tabs ───────────────────────────────────────────────────────── */
+/* ── Tabs — macOS segmented controls ─────────────────────────────── */
 .tabs {
   display: inline-flex; gap: 2px; padding: 3px;
   background: var(--sunken); border-radius: 10px;
@@ -381,9 +433,11 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
   height: 28px; padding: 0 13px; border: none; border-radius: 8px;
   background: transparent; color: var(--text-secondary);
   font-size: 12.5px; font-weight: 590; cursor: pointer;
-  transition: all 0.16s var(--ease);
+  transition: background var(--dur-base) var(--ease), color var(--dur-base) var(--ease),
+    box-shadow var(--dur-base) var(--ease);
 }
 .tab:hover { color: var(--text-primary); }
+.tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .tab.active { background: var(--surface); color: var(--text-primary); box-shadow: var(--shadow-1); }
 
 /* ── Chat / assistant ──────────────────────────────────────────── */
@@ -409,7 +463,7 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
   border-radius: 6px; font-size: 11.5px; font-weight: 600;
   cursor: pointer; border: none;
 }
-.cite-chip:hover { background: #d8eaff; }
+.cite-chip:hover { background: #d7e9fb; }
 .composer {
   border-top: 1px solid var(--border);
   padding: 14px 30px 18px;
@@ -431,9 +485,10 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 .empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   text-align: center; padding: 60px 30px; gap: 6px;
+  animation: page-in var(--dur-slow) var(--ease);
 }
 .empty-icon {
-  width: 44px; height: 44px; border-radius: var(--r-md);
+  width: 46px; height: 46px; border-radius: var(--r-md);
   background: var(--sunken); color: var(--text-muted);
   display: flex; align-items: center; justify-content: center; margin-bottom: 8px;
 }
@@ -445,32 +500,43 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
   border: 2px solid var(--border-strong); border-top-color: var(--blue);
   animation: spin 0.7s linear infinite;
 }
+/* Skeletons render ONLY while a real request is in flight — they are
+   placeholders, never simulated progress. */
 .skeleton {
   border-radius: var(--r-sm);
-  background: linear-gradient(100deg, var(--sunken) 40%, #ffffff 50%, var(--sunken) 60%);
+  background: linear-gradient(100deg, var(--sunken) 40%, #fbfbfd 50%, var(--sunken) 60%);
   background-size: 200% 100%;
-  animation: shimmer 1.4s ease-in-out infinite;
+  animation: shimmer 1.6s var(--ease) infinite;
 }
 @keyframes shimmer { to { background-position: -200% 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* ── Modal ──────────────────────────────────────────────────────── */
+/* ── Modal & popover menus ──────────────────────────────────────── */
 .modal-overlay {
-  position: fixed; inset: 0; z-index: 100;
-  background: rgba(29, 29, 31, 0.32);
+  position: fixed; inset: 0; z-index: var(--z-modal);
+  background: rgba(25, 25, 28, 0.36);
+  backdrop-filter: saturate(1.1) blur(4px);
+  -webkit-backdrop-filter: saturate(1.1) blur(4px);
   display: flex; align-items: center; justify-content: center;
   padding: 20px;
-  animation: fade-in 0.18s var(--ease);
+  animation: fade-in var(--dur-fast) var(--ease);
 }
 .modal {
   width: 100%; max-width: 480px;
   background: var(--surface); border-radius: var(--r-lg);
   box-shadow: var(--shadow-3);
-  animation: modal-in 0.22s var(--ease);
+  animation: modal-in var(--dur-base) var(--ease-spring);
   max-height: calc(100vh - 40px); overflow-y: auto;
 }
+/* Anchored popover menus (workspace switcher, user, notifications,
+   palette sections) — positioning stays inline in the components. */
+.menu {
+  animation: menu-in var(--dur-base) var(--ease-spring);
+  transform-origin: top center;
+}
 @keyframes fade-in { from { opacity: 0; } }
-@keyframes modal-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+@keyframes modal-in { from { opacity: 0; transform: translateY(12px) scale(0.965); } }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.97); } }
 
 /* ── Progress & meters ─────────────────────────────────────────── */
 .meter { height: 4px; background: var(--sunken); border-radius: 2px; overflow: hidden; }
@@ -489,7 +555,9 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
 .grid-kpi { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-.kpi-value { font-size: 27px; font-weight: 700; letter-spacing: -0.03em; }
+/* Financial figures align on tabular numerals — columns of currency
+   and ratios line up to the digit. */
+.kpi-value { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .kpi-label { font-size: 12px; color: var(--text-muted); font-weight: 520; margin-top: 2px; }
 
 /* ── Responsive (from reference breakpoints) ──────────────────── */
@@ -510,7 +578,48 @@ input[type="checkbox"] { accent-color: var(--blue); width: 15px; height: 15px; }
   .content { padding: 18px 16px 50px; }
 }
 
-/* Reduced motion — respect the user */
+/* ── Print — reports and document views print clean, chrome hidden ── */
+@media print {
+  .no-print, .sidebar, .topbar { display: none !important; }
+  body { background: #ffffff; }
+  .content { padding: 0; max-width: none; }
+  .card { box-shadow: none; border: 1px solid #d9d9de; }
+}
+
+/* ── Long-form rendered content — parsed .docx bodies and generated
+   reports get page typography no page hand-styles today ── */
+.docx-body, .report-body {
+  font-size: 13.5px; line-height: 1.65; color: var(--text-primary);
+}
+.docx-body h1, .report-body h2 { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; margin: 22px 0 8px; }
+.docx-body h2, .report-body h3 { font-size: 15.5px; font-weight: 640; margin: 18px 0 6px; }
+.docx-body p, .report-body p { margin: 0 0 10px; }
+.docx-body table, .report-body table { border-collapse: collapse; }
+.docx-body td, .docx-body th, .report-body td, .report-body th {
+  border: 1px solid var(--border); padding: 6px 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Form-level error text (covenant forms) */
+.form-error { font-size: 12.5px; color: var(--error); font-weight: 500; margin-top: 6px; }
+
+/* Command-palette rows (Cmd/Ctrl+K) — the keyboard-selected result. */
+.nav-item.cmdk-sel { background: var(--blue-tint); color: var(--blue-text); }
+.nav-item.cmdk-sel svg { color: var(--blue); }
+
+/* ── Scrollbars — overlay-style, macOS-like quietness ──────────── */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18); border-radius: 5px;
+  border: 2px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.3); border: 2px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-track { background: transparent; }
+
+/* Reduced motion — respect the user, everywhere */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  .content, .empty { animation: none; }
 }
