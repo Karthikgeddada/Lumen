@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import {
@@ -16,6 +16,7 @@ import {
 interface Task {
   id: string; name: string; status: string; error: string | null;
   createdAt: string; completedAt: string | null;
+  firstRunAt: string | null;
   documentIds: string[];
   _count: { fields: number } & Record<string, unknown>;
 }
@@ -106,24 +107,28 @@ export default function Extraction() {
                     </td>
                     <td>{(t.documentIds as string[]).length}</td>
                     <td>{t._count.fields}</td>
-                    <td><span className={`badge ${TASK_STATUS[t.status]?.cls ?? 'badge-neutral'}`}>{TASK_STATUS[t.status]?.label ?? t.status}</span></td>
+                    <td>{t.status === 'PENDING' && !t.firstRunAt
+                      ? <span className="badge badge-neutral">Not started</span>
+                      : <span className={`badge ${TASK_STATUS[t.status]?.cls ?? 'badge-neutral'}`}>{TASK_STATUS[t.status]?.label ?? t.status}</span>}</td>
                     <td>{needsReview > 0 ? <span className="badge badge-warning">{needsReview} to review</span> : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
                     <td style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{timeAgo(t.createdAt)}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                       {can('EDITOR') ? (
                         <>
-                          <button className="btn btn-ghost btn-sm" title="Re-run"
-                            onClick={async () => {
-                              setListError(null);
-                              try {
-                                await api(`/api/extraction-tasks/${t.id}/rerun`, { method: 'POST' });
-                                mutate();
-                              } catch (err) {
-                                setListError(err instanceof Error ? err.message : 'Re-run failed.');
-                              }
-                            }}>
-                            <RotateCcw size={13} />
-                          </button>
+                          {!(t.status === 'PENDING' && !t.firstRunAt) ? (
+                            <button className="btn btn-ghost btn-sm" title="Re-extract — runs the extraction again and replaces the previous results"
+                              onClick={async () => {
+                                setListError(null);
+                                try {
+                                  await api(`/api/extraction-tasks/${t.id}/rerun`, { method: 'POST' });
+                                  mutate();
+                                } catch (err) {
+                                  setListError(err instanceof Error ? err.message : 'Re-extract failed.');
+                                }
+                              }}>
+                              <RotateCcw size={13} />
+                            </button>
+                          ) : null}
                           <button className="btn btn-ghost btn-sm" title="Delete"
                             onClick={async () => {
                               if (!window.confirm(`Delete extraction "${t.name}"? Its fields and results are removed. This cannot be undone.`)) return;
@@ -172,8 +177,8 @@ function CreateExtraction({ open, onClose, workspaceId, canEdit, onCreated }: {
   const { data: tplData } = useSWR(open && workspaceId ? `tpl-${workspaceId}` : null,
     () => api<{ templates: Template[] }>(`/api/workspaces/${workspaceId}/extractions/templates`));
   // Both processed and Stored documents can be selected — a Stored pick is
-  // processed first (that's the user asking for it), and the extraction run
-  // starts automatically once every selected document is ready.
+  // processed first (that's the user asking for it). The extraction run
+  // itself starts the first time the task is opened.
   const { data: docData } = useSWR(open && workspaceId ? `docs-${workspaceId}-done` : null,
     () => api<{ documents: Doc[] }>(`/api/workspaces/${workspaceId}/documents?status=COMPLETED`));
   const { data: storedData } = useSWR(open && workspaceId ? `docs-${workspaceId}-stored` : null,
@@ -224,7 +229,7 @@ function CreateExtraction({ open, onClose, workspaceId, canEdit, onCreated }: {
           </div>
         ) : null}
 
-        <Field label="Source documents" hint="Stored documents are fine — they're processed first, and the extraction starts automatically when they're ready.">
+        <Field label="Source documents" hint="Stored documents are fine — they're processed first; the extraction starts the first time you open the task.">
           <div className="card" style={{ maxHeight: 180, overflowY: 'auto', padding: 6 }}>
             {allDocs.length === 0 ? (
               <div style={{ padding: 14, fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
@@ -453,14 +458,39 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
   // a human decision instead of scrolling the full result table.
   const [onlyReview, setOnlyReview] = useState(false);
   const [rerunning, setRerunning] = useState(false);
+  const [startNote, setStartNote] = useState<string | null>(null);
+  // First-open run model: opening a never-run task starts its first (and
+  // only automatic) run. The ref keeps this strictly once per open — every
+  // later open only displays the stored run info; Re-extract re-runs.
+  const startedRef = useRef<string | null>(null);
 
   const { data, mutate } = useSWR(taskId, (id: string) =>
-    api<{ task: { id: string; name: string; status: string; error: string | null; progress: Progress | null; overview: Overview | null; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
+    api<{ task: { id: string; name: string; status: string; error: string | null; firstRunAt: string | null; progress: Progress | null; overview: Overview | null; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
     // While the run is live, poll fast so the progress pipeline moves;
     // settled tasks get the normal slow refresh.
     { refreshInterval: (latest) => (!latest?.task || latest.task.status === 'PENDING' || latest.task.status === 'RUNNING' ? 2500 : 12000) },
   );
   const task = data?.task;
+
+  // First-open run model: opening a never-run task starts its first (and
+  // only automatic) run. The ref keeps this strictly once per open — every
+  // later open only displays the stored run info; Re-extract re-runs.
+  useEffect(() => {
+    setStartNote(null);
+    if (!taskId || !canEdit) return;
+    const t = data?.task;
+    if (!t || t.id !== taskId || t.status !== 'PENDING' || t.firstRunAt) return;
+    if (startedRef.current === taskId) return;
+    startedRef.current = taskId;
+    api<{ started: boolean; reason?: string }>(`/api/extraction-tasks/${taskId}/start`, { method: 'POST' })
+      .then((res) => {
+        if (!res.started && res.reason === 'documents-processing') {
+          setStartNote('Source documents are still processing — the extraction will start automatically the next time you open this task once they are ready.');
+        }
+        mutate();
+      })
+      .catch(() => { startedRef.current = null; });
+  }, [taskId, data?.task, canEdit, mutate]);
 
   async function setReview(result: Result, patch: Partial<Pick<Result, 'status' | 'value' | 'flagged'>>) {
     setDetailError(null);
@@ -512,9 +542,13 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
       {!task ? <LoadingBlock /> : (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-            <span className={`badge ${TASK_STATUS[task.status]?.cls ?? 'badge-neutral'}`}>
-              {TASK_STATUS[task.status]?.label ?? task.status}
-            </span>
+            {task.status === 'PENDING' && !task.firstRunAt ? (
+              <span className="badge badge-neutral">Not started</span>
+            ) : (
+              <span className={`badge ${TASK_STATUS[task.status]?.cls ?? 'badge-neutral'}`}>
+                {TASK_STATUS[task.status]?.label ?? task.status}
+              </span>
+            )}
             <span className="card-sub">
               {results.length} values across {task.fields.length} fields
               {reviewCount > 0 ? ` · ${reviewCount} need${reviewCount === 1 ? 's' : ''} review` : ''}
@@ -523,10 +557,10 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
             <button className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }} onClick={exportXlsx} disabled={exporting}>
               <Download size={13} /> {exporting ? 'Exporting…' : 'Export'}
             </button>
-            {canEdit && task.status === 'FAILED' ? (
+            {canEdit && (task.status === 'COMPLETED' || task.status === 'FAILED') ? (
               <button className="btn btn-secondary btn-sm" onClick={rerunTask} disabled={rerunning}
-                title="Re-run this extraction — auto-discovery will try again with the documents' content">
-                <RotateCcw size={13} /> {rerunning ? 'Re-running…' : 'Re-run'}
+                title="Re-extract — runs the extraction again and replaces the previous results">
+                <RotateCcw size={13} /> {rerunning ? 'Re-extracting…' : 'Re-extract'}
               </button>
             ) : null}
             {canEdit ? (
@@ -545,6 +579,12 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
           </div>
 
           <ErrorBanner message={detailError} />
+
+          {startNote ? (
+            <div className="card" style={{ marginBottom: 14, padding: '10px 14px', fontSize: 12.5 }}>
+              {startNote}
+            </div>
+          ) : null}
 
           <ProgressPipeline progress={task.progress} status={task.status} />
           {task.status === 'COMPLETED' && task.overview ? <TaskOverview overview={task.overview} /> : null}

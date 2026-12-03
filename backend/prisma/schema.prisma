@@ -530,6 +530,10 @@ model ExtractionTask {
   createdById String
   createdAt   DateTime            @default(now())
   completedAt DateTime?
+  // First-open run model: stamped ONCE, the first time a run actually starts
+  // (the worker claims the job). Null = never run — the task's first open is
+  // what triggers the run; only Re-extract runs it again afterwards.
+  firstRunAt  DateTime?
   deletedAt   DateTime?
 
   workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)

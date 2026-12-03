@@ -128,7 +128,7 @@ router.get(
       orderBy: { createdAt: 'desc' },
       take: 100,
       select: {
-        id: true, name: true, status: true, error: true, createdAt: true, completedAt: true,
+        id: true, name: true, status: true, error: true, createdAt: true, completedAt: true, firstRunAt: true,
         documentIds: true,
         _count: { select: { fields: true, results: { where: { status: 'NEEDS_REVIEW' } } } },
       },
@@ -137,11 +137,12 @@ router.get(
   }),
 );
 
-// Create task + fields, enqueue the run. Fields are OPTIONAL (auto-discovery
-// runs when none are given). Source documents are the only requirement.
-// Documents still in STORED state (the opt-in extraction model — uploads are
-// never auto-processed) are accepted: their processing is enqueued here and
-// the extraction run fires automatically once every document is ready.
+// Create task + fields. Fields are OPTIONAL (auto-discovery runs when none
+// are given). Source documents are the only requirement. The run itself is
+// NOT enqueued here — it starts the first time the task is opened (see
+// POST /extraction-tasks/:taskId/start). Documents still in STORED state
+// (uploads are never auto-processed) are accepted: their processing is
+// enqueued here so they are ready by the time the user opens the task.
 router.post(
   '/workspaces/:workspaceId/extractions',
   requireAuth,
@@ -189,15 +190,12 @@ router.post(
       include: { fields: true },
     });
 
-    if (storedIds.length) {
-      // Under the opt-in model, choosing a Stored document in an extraction
-      // IS the user asking for it to be processed. Processing jobs run
-      // first; the run itself is deferred until every document completes
-      // (processing.ts triggers pending extractions on completion).
-      for (const id of storedIds) await enqueue('PROCESS_DOCUMENT', { documentId: id });
-    } else {
-      await enqueue('RUN_EXTRACTION', { taskId: task.id });
-    }
+    // First-open run model: creating a task does NOT start the extraction.
+    // The run fires the first time the task is opened (the detail view calls
+    // POST /start), and only the explicit Re-extract action runs it again
+    // after that. Stored documents are still processed here — choosing one
+    // in an extraction IS the user asking for it to be processed.
+    for (const id of storedIds) await enqueue('PROCESS_DOCUMENT', { documentId: id });
     await audit({ workspaceId: req.ws!.id, actorId: req.auth!.userId, action: 'extraction.run', targetType: 'extraction_task', targetId: task.id, meta: { name: task.name, autoProcess: storedIds.length || undefined } });
     res.status(201).json({ task, processingFirst: storedIds.length });
   }),
@@ -267,7 +265,8 @@ router.delete(
   }),
 );
 
-// Re-run (replaces previous results)
+// Re-extract (explicit re-run — replaces previous results). The ONLY way a
+// task that has already run executes again; first open uses /start instead.
 router.post(
   '/extraction-tasks/:taskId/rerun',
   requireAuth,
@@ -284,6 +283,38 @@ router.post(
     await prisma.extractionTask.update({ where: { id: task.id }, data: { status: 'PENDING', error: null } });
     await enqueue('RUN_EXTRACTION', { taskId: task.id });
     res.json({ ok: true });
+  }),
+);
+
+// Start a task's FIRST run. Called by the detail view the first time a
+// never-run task is opened. Idempotent by design: a task that has already run
+// (or is running) is a no-op — only the explicit Re-extract action re-runs it.
+router.post(
+  '/extraction-tasks/:taskId/start',
+  requireAuth,
+  asyncH(async (req, res) => {
+    const task = await prisma.extractionTask.findFirst({ where: { id: req.params.taskId, deletedAt: null } });
+    if (!task) throw new ApiError(404, 'NOT_FOUND', 'Extraction task not found.');
+    const membership = await prisma.membership.findFirst({
+      where: { workspaceId: task.workspaceId, userId: req.auth!.userId, deletedAt: null },
+      select: { role: true },
+    });
+    if (!membership || !['OWNER', 'ADMIN', 'EDITOR'].includes(membership.role)) {
+      throw new ApiError(403, 'FORBIDDEN', 'You do not have permission to perform this action.');
+    }
+    // Already started (or settled): nothing to do — the stored run info shows.
+    if (task.firstRunAt || task.status !== 'PENDING') return res.json({ ok: true, started: false });
+    // Source documents must be ready; a Stored document still processing
+    // would make the run come back empty. The next open after processing
+    // completes starts it (firstRunAt is still null).
+    const ids = (task.documentIds as string[]) || [];
+    const unready = await prisma.document.count({
+      where: { id: { in: ids }, deletedAt: null, status: { not: 'COMPLETED' } },
+    });
+    if (unready > 0) return res.json({ ok: true, started: false, reason: 'documents-processing' });
+    await enqueueOnce('RUN_EXTRACTION', { taskId: task.id });
+    await audit({ workspaceId: task.workspaceId, actorId: req.auth!.userId, action: 'extraction.start', targetType: 'extraction_task', targetId: task.id, meta: { name: task.name } });
+    res.json({ ok: true, started: true });
   }),
 );
 

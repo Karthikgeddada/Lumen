@@ -134,8 +134,9 @@ export async function runExtraction(taskId: string): Promise<void> {
 
   // Claim the run VISIBLY before any slow work: field auto-discovery is an
   // AI pass that can take 30s+ — without this the modal sits at "Queued 0%"
-  // through it and looks stuck.
-  await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'RUNNING', error: null, overview: Prisma.DbNull } });
+  // through it and looks stuck. firstRunAt is stamped exactly once — it marks
+  // the first-ever run, which is what the "open starts it" model keys on.
+  await prisma.extractionTask.update({ where: { id: taskId }, data: { status: 'RUNNING', error: null, overview: Prisma.DbNull, firstRunAt: task.firstRunAt ?? new Date() } });
   await setProgress(
     taskId,
     'PARSING',

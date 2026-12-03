@@ -9,7 +9,6 @@ import { parseDocument, SUPPORTED_EXTENSIONS } from './parsers';
 import { chunksFromSections, chunksFromTable } from './chunker';
 import { chatJson, embed, hasAI } from './ai';
 import { estimateTokens } from '../utils';
-import { enqueue } from './queue';
 
 // The full ingestion pipeline, run by the background worker:
 //   1. fetch original file from object storage to a temp file
@@ -21,9 +20,11 @@ import { enqueue } from './queue';
 // A document is never marked COMPLETED unless its content and chunks exist.
 
 // Extraction gate: after a document reaches a terminal state, resolve any
-// PENDING extraction task waiting on it — start the run when every source
-// document is processed, or fail the task with a clear reason when a source
-// document can never be processed (failed, or needs review).
+// PENDING extraction task waiting on it. Under the first-open run model the
+// run itself waits for the user to open the task (POST
+// /extraction-tasks/:taskId/start) — this gate only FAILS a task that can
+// never run because a source document failed or needs review (e.g. scanned),
+// so a never-started task never hangs forever on a dead document.
 async function settlePendingExtractions(workspaceId: string, documentId: string): Promise<void> {
   const pending = await prisma.extractionTask.findMany({
     where: { workspaceId, status: 'PENDING', deletedAt: null },
@@ -43,11 +44,11 @@ async function settlePendingExtractions(workspaceId: string, documentId: string)
     if (blocked > 0) {
       await prisma.extractionTask.update({
         where: { id: t.id },
-        data: { status: 'FAILED', error: 'A source document could not be processed (failed, or needs review — e.g. scanned). Remove it from the extraction and re-run.' },
+        data: { status: 'FAILED', error: 'A source document could not be processed (failed, or needs review — e.g. scanned). Fix or replace the document, then use Re-extract.' },
       });
-    } else {
-      await enqueue('RUN_EXTRACTION', { taskId: t.id });
     }
+    // All documents ready: nothing to do here — the run starts when the user
+    // first opens the task. The start route re-checks document readiness.
   }
 }
 
