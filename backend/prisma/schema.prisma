@@ -527,6 +527,9 @@ model ExtractionTask {
   // AI overview written at the end of a successful run:
   // {description, keyFindings[], metrics[{label,value}], tables[{title,note}], generatedAt}
   overview    Json?
+  // Run transparency, written at completion and shown in the detail view:
+  // {model, aiCalls, fields, documents, durationMs, at}
+  runStats    Json?
   createdById String
   createdAt   DateTime            @default(now())
   completedAt DateTime?
@@ -577,6 +580,7 @@ model ExtractionResult {
   cell         String?      // e.g. "B7" or "p3 t1 r5 c2"
   bbox         Json?        // PDF cell/row bbox for the evidence viewer
   excerpt      String?      @db.Text
+  quote        String?      @db.Text // verbatim span from the cited evidence the value came from — stored ONLY after backend verification against the chunk
   scale        Json?        // unit-scale provenance: {multiplier, label, from, page, tableId, headerText, flags}
   status       ResultStatus  @default(NEEDS_REVIEW)
   flagged      Boolean      @default(false)

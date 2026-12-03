@@ -143,24 +143,56 @@ export async function embed(texts: string[]): Promise<number[][]> {
   return data.data.map((d) => d.embedding);
 }
 
-// Chat that must answer with a single JSON object. Falls back to extracting
-// the first {...} block if the model wraps the JSON in prose or fences.
-export async function chatJson<T>(messages: ChatMessage[]): Promise<T | null> {
-  const raw = await chat([
+// Chat that must answer with a single JSON object. When a schema is given,
+// the request uses OpenAI-compatible structured outputs (response_format
+// json_schema) so the model cannot return anything but the declared shape —
+// providers that reject the parameter fall back to the plain prompt, so
+// behavior never regresses. Also falls back to extracting the first {...}
+// block if the model wraps the JSON in prose or fences.
+export async function chatJson<T>(
+  messages: ChatMessage[],
+  opts: { schema?: Record<string, unknown>; schemaName?: string } = {},
+): Promise<T | null> {
+  const all: ChatMessage[] = [
     ...messages,
     {
       role: 'system',
       content:
         'Respond with a single valid JSON object only. No markdown fences, no prose before or after.',
     },
-  ]);
-  const attempts = [raw, raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)];
-  for (const attempt of attempts) {
+  ];
+
+  const parse = (raw: string): T | null => {
+    const attempts = [raw, raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)];
+    for (const attempt of attempts) {
+      try {
+        return JSON.parse(attempt) as T;
+      } catch {
+        /* try next */
+      }
+    }
+    return null;
+  };
+
+  if (opts.schema) {
     try {
-      return JSON.parse(attempt) as T;
+      const res = await post('/chat/completions', {
+        model: config.ai.chatModel,
+        messages: all,
+        temperature: 0.2,
+        response_format: {
+          type: 'json_schema',
+          json_schema: { name: opts.schemaName ?? 'response', strict: true, schema: opts.schema },
+        },
+      });
+      const data = (await res.json()) as { choices: { message: { content: string } }[] };
+      const parsed = parse(data.choices?.[0]?.message?.content ?? '');
+      if (parsed !== null) return parsed;
     } catch {
-      /* try next */
+      /* provider rejected response_format json_schema — use the plain prompt */
     }
   }
-  return null;
+
+  const raw = await chat(all);
+  return parse(raw);
 }

@@ -341,7 +341,7 @@ interface ScaleInfo {
 interface Result {
   id: string; fieldId: string; documentId: string; value: string | null; unit: string | null;
   confidence: number | null; status: string; page: number | null; sheet: string | null;
-  cell: string | null; excerpt: string | null; flagged: boolean; note: string | null; scale: ScaleInfo | null;
+  cell: string | null; excerpt: string | null; quote: string | null; flagged: boolean; note: string | null; scale: ScaleInfo | null;
   field: { key: string; label: string; type: string };
   document: { id: string; name: string };
 }
@@ -467,7 +467,7 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
   const startedRef = useRef<string | null>(null);
 
   const { data, mutate } = useSWR(taskId, (id: string) =>
-    api<{ task: { id: string; name: string; status: string; error: string | null; firstRunAt: string | null; progress: Progress | null; overview: Overview | null; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
+    api<{ task: { id: string; name: string; status: string; error: string | null; firstRunAt: string | null; progress: Progress | null; overview: Overview | null; runStats: { model: string; aiCalls: number; fields: number; documents: number; durationMs: number } | null; fields: { id: string; label: string }[]; results: Result[] } }>(`/api/extraction-tasks/${id}`),
     // While the run is live, poll fast so the progress pipeline moves;
     // settled tasks get the normal slow refresh.
     { refreshInterval: (latest) => (!latest?.task || latest.task.status === 'PENDING' || latest.task.status === 'RUNNING' ? 2500 : 12000) },
@@ -556,6 +556,18 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
               {reviewCount > 0 ? ` · ${reviewCount} need${reviewCount === 1 ? 's' : ''} review` : ''}
               {' · verified values sync to analytics automatically'}
             </span>
+            {task.runStats ? (
+              <span
+                className="badge badge-neutral"
+                style={{ fontSize: 11 }}
+                title={`Run details: ${task.runStats.aiCalls} AI calls · ${task.runStats.fields} fields × ${task.runStats.documents} documents · ${Math.round(task.runStats.durationMs / 1000)}s`}
+              >
+                {task.runStats.model} · {task.runStats.aiCalls} AI calls ·{' '}
+                {task.runStats.durationMs >= 60000
+                  ? `${Math.round(task.runStats.durationMs / 60000)}m`
+                  : `${Math.max(1, Math.round(task.runStats.durationMs / 1000))}s`}
+              </span>
+            ) : null}
             <button className="btn btn-secondary btn-sm" style={{ marginLeft: 'auto' }} onClick={exportXlsx} disabled={exporting}>
               <Download size={13} /> {exporting ? 'Exporting…' : 'Export'}
             </button>
@@ -701,6 +713,14 @@ function TaskDetail({ taskId, onClose, canEdit, canReview }: {
                     {editing.scale.flags.map((f, i) => <div key={i}>⚠ {f}</div>)}
                   </div>
                 ) : null}
+              </div>
+            ) : null}
+            {editing.quote ? (
+              <div style={{ marginBottom: 12 }}>
+                <div className="strong" style={{ fontSize: 12.5, marginBottom: 4 }}>Exact quote — verified verbatim against the evidence</div>
+                <div style={{ padding: '10px 12px', background: 'var(--sunken)', borderLeft: '3px solid var(--accent, #2563eb)', fontSize: 13, lineHeight: 1.6, fontStyle: 'italic', whiteSpace: 'pre-wrap' }}>
+                  “{editing.quote}”
+                </div>
               </div>
             ) : null}
             <div className="card" style={{ padding: 14, background: 'var(--sunken)', boxShadow: 'none', fontSize: 13, lineHeight: 1.6, whiteSpace: 'pre-wrap', marginBottom: 14 }}>

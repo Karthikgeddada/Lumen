@@ -2,6 +2,8 @@ import { prisma } from '../prisma';
 import { Prisma } from '@prisma/client';
 import { logger } from '../logger';
 import { chatJson, hasAI, aiUnavailableMessage } from './ai';
+import { config } from '../config';
+import { verifyQuote } from './quotes';
 import { retrieve, buildContext, RetrievedChunk, ANTI_INJECTION_RULES } from './rag';
 import { enrichResultsWithScale } from './scaleEnrich';
 import { runPostExtractionValidation } from './validationRun';
@@ -12,6 +14,31 @@ import { runPostExtractionValidation } from './validationRun';
 // correctness — so results stay NEEDS_REVIEW until a human verifies them.
 
 export type FieldSpec = { key: string; label: string; type: string; description?: string };
+
+// Shape of the extraction model's answer (chatJson parses into this).
+type ExtractionResponse = {
+  value: string | null;
+  unit?: string | null;
+  confidence?: number;
+  evidence?: number[];
+  quote?: string | null;
+};
+
+// JSON-schema-constrained output for the extraction call (see chatJson): the
+// provider enforces the declared shape, so an unparseable response becomes
+// the rare fallback case instead of a silently lost value.
+const EXTRACTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    value: { type: ['string', 'null'], description: 'The extracted value exactly as the document states it, or null when the evidence does not contain the field.' },
+    unit: { type: ['string', 'null'] },
+    confidence: { type: 'number', minimum: 0, maximum: 1 },
+    evidence: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 3 },
+    quote: { type: ['string', 'null'], description: 'Verbatim span (max 300 chars) copied character-for-character from the cited evidence block; null when value is null.' },
+  },
+  required: ['value', 'unit', 'confidence', 'evidence', 'quote'],
+  additionalProperties: false,
+};
 
 // ── Progress pipeline (detail view's live status) ──────────────────
 // Stages the user sees: Parsing → Extracting → Evaluating → Almost ready →
@@ -35,7 +62,8 @@ async function setProgress(taskId: string, stage: ExtractStage, pct: number, det
 // extracted values, and the actual tables the parser found (titles, headers,
 // a sample row). The model summarizes; it does not invent tables or figures.
 // Any failure leaves overview null and the UI simply hides the panel.
-async function generateOverview(taskId: string): Promise<void> {
+// Returns true only when an AI call was actually made (for runStats).
+async function generateOverview(taskId: string): Promise<boolean> {
   const task = await prisma.extractionTask.findUnique({
     where: { id: taskId },
     include: {
@@ -43,7 +71,7 @@ async function generateOverview(taskId: string): Promise<void> {
       results: { include: { field: { select: { label: true } }, document: { select: { name: true } } } },
     },
   });
-  if (!task) return;
+  if (!task) return false;
   const documentIds = (task.documentIds as string[]) || [];
   const docs = await prisma.document.findMany({
     where: { id: { in: documentIds }, workspaceId: task.workspaceId, deletedAt: null },
@@ -86,7 +114,7 @@ async function generateOverview(taskId: string): Promise<void> {
       content: `Documents: ${docs.map((d) => d.name).join(', ') || '(none)'}\nTask: ${task.name}\n\nExtracted values:\n${found || '(no values found)'}\n\nTables found by the parser:\n${tableLines || '(no tables detected)'}`,
     },
   ]);
-  if (!res || typeof res.description !== 'string' || !res.description.trim()) return;
+  if (!res || typeof res.description !== 'string' || !res.description.trim()) return false;
   await prisma.extractionTask.update({
     where: { id: taskId },
     data: {
@@ -103,6 +131,7 @@ async function generateOverview(taskId: string): Promise<void> {
       },
     },
   });
+  return true;
 }
 
 // First region bbox on the evidence chunk (PDF geometry) for the viewer.
@@ -121,6 +150,10 @@ export async function runExtraction(taskId: string): Promise<void> {
     include: { fields: { orderBy: { order: 'asc' } } },
   });
   if (!task || task.deletedAt) return;
+
+  // Run transparency counters (see runStats written at completion).
+  const runStart = Date.now();
+  let aiCalls = 0;
 
   if (!hasAI()) {
     await prisma.extractionTask.update({
@@ -162,6 +195,7 @@ export async function runExtraction(taskId: string): Promise<void> {
       return;
     }
     const discovered = await suggestFields(task.workspaceId, documentIds.slice(0, 3));
+    aiCalls++;
     if (!discovered.length) {
       // Distinguish "documents have no text" (a processing problem — retry)
       // from "text exists but nothing extractable" (add fields manually).
@@ -236,23 +270,23 @@ export async function runExtraction(taskId: string): Promise<void> {
         let unit: string | null = null;
         let confidence = 0;
         let evidence: RetrievedChunk | null = null;
+        let res: ExtractionResponse | null = null;
 
         if (chunks.length > 0) {
-          const res = await chatJson<{
-            value: string | null;
-            unit?: string | null;
-            confidence?: number;
-            evidence?: number[];
-          }>([
-            {
-              role: 'system',
-              content: `${ANTI_INJECTION_RULES}\n\nYou extract a single structured field from document evidence. Respond with JSON: {"value": string|null, "unit": string|null, "confidence": number 0-1, "evidence": [block numbers]}. Set value to null when the evidence does not contain the field. Confidence reflects how directly the evidence states the value — never inflate it.`,
-            },
-            {
-              role: 'user',
-              content: `Field: ${field.label}${field.description ? ` — ${field.description}` : ''}\nType: ${field.type}\n\nEvidence:\n${buildContext(chunks)}`,
-            },
-          ]);
+          res = await chatJson<ExtractionResponse>(
+            [
+              {
+                role: 'system',
+                content: `${ANTI_INJECTION_RULES}\n\nYou extract a single structured field from document evidence. Respond with JSON: {"value": string|null, "unit": string|null, "confidence": number 0-1, "evidence": [block numbers], "quote": string|null}. Set value to null when the evidence does not contain the field. Confidence reflects how directly the evidence states the value — never inflate it. "quote" is the exact span (max 300 characters) copied character-for-character from the cited evidence block that states the value — never paraphrase, never fabricate; null when value is null.`,
+              },
+              {
+                role: 'user',
+                content: `Field: ${field.label}${field.description ? ` — ${field.description}` : ''}\nType: ${field.type}\n\nEvidence:\n${buildContext(chunks)}`,
+              },
+            ],
+            { schema: EXTRACTION_SCHEMA, schemaName: 'field_extraction' },
+          );
+          aiCalls++;
           if (res) {
             value = res.value ?? null;
             unit = res.unit ?? null;
@@ -265,6 +299,31 @@ export async function runExtraction(taskId: string): Promise<void> {
         // A cell reference, when the evidence lives in a table row — either a
         // spreadsheet coordinate (B7) or a PDF cell ref (p3 t1 r5 c2).
         const cellMatch = evidence?.text.match(/\(([A-Z]{1,3}\d{1,5}|p\d+ t\d+ r\d+ c\d+)\)/);
+
+        // Transparency gates — every result explains itself in `note`:
+        // quote verified → stored as proof for the reviewer; quote
+        // unverifiable → discarded, confidence capped, reviewer warned;
+        // unparseable model response → recorded instead of silently saving
+        // an empty result; no evidence found → said plainly.
+        const notes: string[] = [];
+        let quote: string | null = null;
+        if (doc.tablesUnavailable) {
+          notes.push('Table parsing was unavailable for this document (parse service unreachable at upload time) — figures may come from prose text without table context.');
+        }
+        if (value != null && evidence) {
+          if (res?.quote && verifyQuote(res.quote, evidence.text)) {
+            quote = res.quote.trim().slice(0, 500);
+          } else if (res?.quote) {
+            notes.push('The model\u2019s quote could not be found verbatim in the cited evidence — verify this value manually.');
+            confidence = Math.min(confidence, 0.5);
+          } else {
+            notes.push('No verbatim quote captured — verify this value manually.');
+          }
+        } else if (res == null && chunks.length > 0) {
+          notes.push('The model returned an unparseable response for this field — no value was recorded. Re-extract to try again.');
+        } else if (value == null && chunks.length === 0) {
+          notes.push('No matching evidence was found in this document.');
+        }
 
         await prisma.extractionResult.create({
           data: {
@@ -279,10 +338,9 @@ export async function runExtraction(taskId: string): Promise<void> {
             cell: cellMatch ? cellMatch[1] : null,
             bbox: (evidenceBbox(evidence) as Prisma.InputJsonValue) ?? undefined,
             excerpt: evidence ? evidence.text.slice(0, 1200) : null,
+            quote,
             status: value != null && evidence ? 'NEEDS_REVIEW' : 'MISSING',
-            note: doc.tablesUnavailable
-              ? 'Table parsing was unavailable for this document (parse service unreachable at upload time) — figures may come from prose text without table context.'
-              : null,
+            note: notes.length ? notes.join(' ') : null,
           },
         });
       }
@@ -300,12 +358,31 @@ export async function runExtraction(taskId: string): Promise<void> {
     );
 
     await setProgress(taskId, 'FINISHING', 95, 'Writing the document overview');
-    await generateOverview(taskId).catch((e) => logger.warn({ err: String(e), taskId }, 'overview generation skipped'));
+    await generateOverview(taskId)
+      .then((made) => {
+        if (made) aiCalls++;
+      })
+      .catch((e) => logger.warn({ err: String(e), taskId }, 'overview generation skipped'));
 
     await setProgress(taskId, 'DONE', 100);
+    // Run transparency: what this run actually did — shown in the detail
+    // view so a reviewer can see the model, the AI-call count, the field
+    // and document scope, and the duration. No black box.
     await prisma.extractionTask.update({
       where: { id: taskId },
-      data: { status: 'COMPLETED', completedAt: new Date(), progress: { stage: 'DONE', pct: 100, detail: null } },
+      data: {
+        status: 'COMPLETED',
+        completedAt: new Date(),
+        progress: { stage: 'DONE', pct: 100, detail: null },
+        runStats: {
+          model: config.ai.chatModel,
+          aiCalls,
+          fields: task.fields.length,
+          documents: documentIds.length,
+          durationMs: Date.now() - runStart,
+          at: new Date().toISOString(),
+        },
+      },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Extraction failed';
